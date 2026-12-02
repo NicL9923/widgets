@@ -106,13 +106,11 @@ struct ProviderCard: View {
     let date: Date
     let busy: Bool
     let helperFailed: Bool
-    let placeholder: String?
     @Binding var showInMenuBar: Bool
 
     private var primary: UsageWindow? { provider?.primary(at: date) }
 
     private var subtitle: String {
-        if let placeholder { return placeholder }
         guard provider != nil else {
             return busy ? "Checking usage…" : "No reading yet. Check that the CLI is signed in."
         }
@@ -131,14 +129,7 @@ struct ProviderCard: View {
         let stale = primary != nil && (provider?.stale == true || helperFailed)
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 12) {
-                if placeholder != nil {
-                    ProviderLogo(id: id)
-                        .frame(width: 20, height: 20)
-                        .frame(width: 40, height: 40)
-                        .foregroundStyle(.secondary)
-                } else {
-                    UsageRing(id: id, usedPercent: primary?.usedPercent).opacity(stale ? 0.55 : 1)
-                }
+                UsageRing(id: id, usedPercent: primary?.usedPercent).opacity(stale ? 0.55 : 1)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(name).font(.headline)
                     Text(subtitle).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
@@ -217,7 +208,7 @@ struct UsagePanel: View {
     @ObservedObject var model: UsageModel
 
     private var lastChecked: Date? {
-        model.report?.providers.filter { UsageProvider.polledIDs.contains($0.id) && !$0.windows.isEmpty }
+        model.report?.providers.filter { UsageProvider.allIDs.contains($0.id) && !$0.windows.isEmpty }
             .compactMap { parseTimestamp($0.checkedAt) }.min()
     }
 
@@ -239,11 +230,9 @@ struct UsagePanel: View {
                         ForEach(UsageProvider.all) { option in
                             ProviderCard(
                                 name: option.name, id: option.id,
-                                provider: option.placeholder == nil
-                                    ? model.report?.providers.first { $0.id == option.id } : nil,
+                                provider: model.report?.providers.first { $0.id == option.id },
                                 date: context.date, busy: model.busy,
                                 helperFailed: model.helperError != nil,
-                                placeholder: option.placeholder,
                                 showInMenuBar: Binding(
                                     get: { model.menuBarProviders.contains(option.id) },
                                     set: { model.setMenuBarVisibility($0, for: option.id) }

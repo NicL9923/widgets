@@ -6,7 +6,7 @@ present (`ai-usage/AGENTS.md`).
 
 | Folder | Widget | Data source |
 | --- | --- | --- |
-| `ai-usage/` | AI Usage: Claude Code, Codex, and Grok subscription usage. Also ships a macOS menu bar app. | Python helper over the vendor CLIs |
+| `ai-usage/` | AI Usage: Claude Code, Codex, Grok, and Antigravity subscription usage. Also ships a macOS menu bar app. | Python helper over the vendor CLIs |
 | `system-stats/` | System Stats: a Linux port of Stats for macOS (CPU, GPU, memory, disk, network, sensors). | KDE's `ksystemstats` through `org.kde.ksysguard.*` QML modules. No helper. |
 | `device-battery/` | Device Battery: wireless headset, mouse, and Bluetooth battery levels. | Python helper over HeadsetControl, Razer hidraw, and UPower |
 

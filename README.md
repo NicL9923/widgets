@@ -16,7 +16,7 @@ KDE Plasma 6 panel widgets, plus a script that arranges them into a macOS-style 
 | --- | --- |
 | [System Stats](system-stats/) | A port of [Stats](https://github.com/exelban/stats) for macOS: CPU, GPU, memory, disk, network, and sensor readings, one panel item per module, each with its own popup of charts, details, and top processes. |
 | [Device Battery](device-battery/) | Battery levels of wireless headsets, mice, and Bluetooth devices while they are connected. |
-| [AI Usage](ai-usage/) | Claude Code, Codex, and Grok subscription usage. Also available as a macOS menu bar app. |
+| [AI Usage](ai-usage/) | Claude Code, Codex, Grok, and Antigravity subscription usage. Also available as a macOS menu bar app. |
 
 Each folder has its own README and `scripts/install.sh`. Clone once, then install the ones
 you want:

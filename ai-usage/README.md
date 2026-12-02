@@ -2,7 +2,7 @@
 
 # AI Usage
 
-Claude Code, Codex, and Grok subscription usage in your KDE Plasma panel or macOS menu bar.
+Claude Code, Codex, Grok, and Antigravity subscription usage in your KDE Plasma panel or macOS menu bar.
 
 [![CI](https://github.com/NicL9923/widgets/actions/workflows/ci.yml/badge.svg)](https://github.com/NicL9923/widgets/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](../LICENSE)
@@ -27,6 +27,7 @@ OAuth tokens, make model calls, or add anything to your bill.
 | Codex | `codex app-server` |
 | Claude Code | `claude --print /usage` |
 | Grok | `grok agent` |
+| Antigravity | `agy --print /usage` |
 
 ## Requirements
 
@@ -35,8 +36,9 @@ OAuth tokens, make model calls, or add anything to your bill.
 - Python 3.11 or newer
 - At least one supported CLI, signed in to a subscription plan:
   [Codex](https://github.com/openai/codex),
-  [Claude Code](https://claude.com/claude-code), or
-  [Grok](https://docs.x.ai/build/cli)
+  [Claude Code](https://claude.com/claude-code),
+  [Grok](https://docs.x.ai/build/cli), or
+  [Antigravity](https://antigravity.google)
 
 API-key and usage-based accounts do not expose subscription windows and will appear
 unavailable.
@@ -60,9 +62,7 @@ Click the menu bar item for every window, reset time, banked
 Codex reset, and error. Expired windows disappear even when a refresh fails.
 
 Use **Show in menu bar** on each provider card. Hidden providers keep refreshing and
-remain in the popup. Antigravity uses the [official icon](https://antigravity.google/press)
-and appears as a placeholder pending usage reporting over ACP. Its menu bar entry is
-off by default.
+remain in the popup. Antigravity uses the [official icon](https://antigravity.google/press).
 The refresh button bypasses the five-minute helper cache. **Launch at login** is in the
 gear menu and uses macOS login items. The app checks once per minute and after wake.
 
@@ -114,9 +114,8 @@ Right-click the widget and choose **Configure AI Usage** to select providers, ch
 refresh interval, or show provider names. Middle-click the widget to refresh immediately.
 
 In the popup, use **Show in panel** to hide or restore each provider's panel entry.
-Hidden entries remain in the popup and keep refreshing. Antigravity appears as a
-placeholder while it awaits usage reporting over ACP. Its panel entry is off by default
-and uses the [official Antigravity icon](https://antigravity.google/press).
+Hidden entries remain in the popup and keep refreshing. Antigravity uses the
+[official Antigravity icon](https://antigravity.google/press).
 
 The helper caches readings under `$XDG_CACHE_HOME/ai-usage-widget/`. One provider failing
 does not block the others, and a failed refresh keeps the last good value visible and marked stale, with its age and the
@@ -155,7 +154,8 @@ ai-usage --provider claude --refresh --plain
 - **Helper error.** Open the popup to see the error. Check that `~/.local/bin/ai-usage`
   exists and that the configured helper path is correct.
 - **Unavailable provider.** Confirm that its CLI can show subscription usage and is signed
-  in. If the widget says you are signed out of Grok, run `grok login`. Grok can also omit
+  in. If the widget says you are signed out, run `claude auth login` for Claude Code,
+  `grok login` for Grok, or `agy` for Antigravity. Grok can also omit
   its percentage until the current period has some usage.
 - **Frozen numbers.** Middle-click the widget or use `ai-usage --refresh`.
 - **Blank widget after an update.** Check QML errors with

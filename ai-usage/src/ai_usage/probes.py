@@ -1,4 +1,4 @@
-"""Subprocess probes that read live usage from the Claude, Codex, and Grok CLIs.
+"""Subprocess probes that read live usage from the Claude, Codex, Grok, and Antigravity CLIs.
 
 Every probe is free: they consume no tokens and make no model calls. We shell out to
 the vendor CLIs on purpose rather than calling the undocumented HTTP usage endpoints
@@ -12,11 +12,13 @@ import json
 import os
 import queue
 import re
+import selectors
 import shutil
 import signal
 import subprocess
 import tempfile
 import threading
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
@@ -26,6 +28,7 @@ from typing import Any
 from .models import ProviderUsage, failed
 from .parsers import (
     build_provider,
+    parse_antigravity_usage,
     parse_claude_usage,
     parse_codex_banked_resets,
     parse_codex_rate_limits,
@@ -38,6 +41,8 @@ CODEX_ID = "codex"
 CODEX_NAME = "Codex"
 GROK_ID = "grok"
 GROK_NAME = "Grok"
+ANTIGRAVITY_ID = "antigravity"
+ANTIGRAVITY_NAME = "Antigravity"
 
 # Grok namespaces its ACP extensions under a leading underscore, per the protocol's
 # convention for unstable methods. Without it the agent answers "Method not found".
@@ -120,6 +125,34 @@ def _probe_workspace() -> Iterator[Path]:
         yield Path(raw).resolve()
 
 
+def _claude_signed_out(
+    executable: str, workspace: Path, environment: dict[str, str], timeout: float
+) -> bool:
+    """Ask `claude auth status` whether the CLI is signed out.
+
+    When signed out, `claude --print /usage` still exits 0 and prints a local session
+    cost table instead of subscription limits, which otherwise looks like a format change.
+    """
+    try:
+        completed = subprocess.run(
+            [executable, "auth", "status"],
+            cwd=workspace,
+            env=environment,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=min(timeout, 5.0),
+            check=False,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return False
+    try:
+        status = json.loads(completed.stdout)
+    except (json.JSONDecodeError, TypeError):
+        return False
+    return isinstance(status, dict) and status.get("loggedIn") is False
+
+
 def probe_claude(executable: str = "claude", timeout: float = DEFAULT_TIMEOUT) -> ProviderUsage:
     checked_at = _now()
     if shutil.which(executable) is None:
@@ -144,6 +177,7 @@ def probe_claude(executable: str = "claude", timeout: float = DEFAULT_TIMEOUT) -
     ]
 
     session_id: str | None = None
+    signed_out = False
     with _probe_workspace() as workspace:
         preexisting = _project_dirs()
         try:
@@ -173,19 +207,22 @@ def probe_claude(executable: str = "claude", timeout: float = DEFAULT_TIMEOUT) -
             session_id = None
         _purge_claude_session(session_id, workspace, preexisting)
 
-    if completed.returncode != 0:
-        detail = (completed.stderr or "").strip().splitlines()
-        message = detail[-1] if detail else f"exited with code {completed.returncode}"
-        return failed(CLAUDE_ID, CLAUDE_NAME, checked_at.isoformat(), message)
+        if completed.returncode != 0:
+            detail = (completed.stderr or "").strip().splitlines()
+            message = detail[-1] if detail else f"exited with code {completed.returncode}"
+            return failed(CLAUDE_ID, CLAUDE_NAME, checked_at.isoformat(), message)
 
-    windows = parse_claude_usage(completed.stdout, checked_at)
+        windows = parse_claude_usage(completed.stdout, checked_at)
+        if not windows:
+            signed_out = _claude_signed_out(executable, workspace, environment, timeout)
+
     if not windows:
-        return failed(
-            CLAUDE_ID,
-            CLAUDE_NAME,
-            checked_at.isoformat(),
-            "no usage windows in output (subscription required, or output format changed)",
+        message = (
+            'Signed out of Claude Code. Run "claude auth login" in a terminal to sign back in.'
+            if signed_out
+            else "no usage windows in output (subscription required, or output format changed)"
         )
+        return failed(CLAUDE_ID, CLAUDE_NAME, checked_at.isoformat(), message)
     return build_provider(CLAUDE_ID, CLAUDE_NAME, "claudePrint", checked_at, windows)
 
 
@@ -404,8 +441,176 @@ def probe_grok(executable: str = "grok", timeout: float = DEFAULT_TIMEOUT) -> Pr
     return build_provider(GROK_ID, GROK_NAME, "grokAgentStdio", checked_at, windows)
 
 
-PROBES = {CLAUDE_ID: probe_claude, CODEX_ID: probe_codex, GROK_ID: probe_grok}
-PROVIDER_NAMES = {CLAUDE_ID: CLAUDE_NAME, CODEX_ID: CODEX_NAME, GROK_ID: GROK_NAME}
+def _antigravity_error_message(error: str) -> str:
+    """Turn Antigravity's auth prompt or error into the step that fixes it."""
+    if "authentication required" in error.lower():
+        return 'Signed out of the Antigravity CLI. Run "agy" in a terminal to sign back in.'
+    return error
+
+
+def _antigravity_envelope_error(output: str) -> str | None:
+    try:
+        decoded = json.loads(output)
+    except (json.JSONDecodeError, TypeError):
+        return None
+    if isinstance(decoded, dict):
+        raw_error = decoded.get("error")
+        if isinstance(raw_error, str) and raw_error.strip():
+            return raw_error.strip()
+    return None
+
+
+def _run_antigravity_usage(
+    command: list[str], cwd: Path, timeout: float
+) -> tuple[str | None, str | None]:
+    """Run `agy --print /usage` without letting a signed-out OAuth prompt hang.
+
+    When signed out, `agy --print /usage` prints "Authentication required" to stderr and
+    waits 60s for an OAuth callback even with stdin closed. Multiplex stdout and stderr on
+    the main thread and kill the isolated process group before reaping `process` if that
+    prompt appears or the deadline expires.
+    """
+    try:
+        process = subprocess.Popen(
+            command,
+            cwd=cwd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+        )
+    except OSError as error:
+        return None, str(error)
+
+    stdout, stderr = process.stdout, process.stderr
+    if stdout is None or stderr is None:  # pragma: no cover - configured pipes always exist
+        with suppress(OSError):
+            os.killpg(process.pid, signal.SIGKILL)
+        with suppress(OSError, subprocess.TimeoutExpired):
+            process.wait(timeout=5)
+        return None, f"{command[0]} pipes unavailable"
+
+    stdout_chunks: list[bytes] = []
+    stderr_chunks: list[bytes] = []
+    auth_required = False
+    timed_out = False
+    deadline = time.monotonic() + timeout
+    selector = selectors.DefaultSelector()
+    selector.register(stdout, selectors.EVENT_READ, "stdout")
+    selector.register(stderr, selectors.EVENT_READ, "stderr")
+
+    reaped = False
+    try:
+        while selector.get_map():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                timed_out = True
+                break
+            ready = selector.select(timeout=remaining)
+            if not ready:
+                timed_out = True
+                break
+            for key, _ in ready:
+                chunk = os.read(key.fileobj.fileno(), 65536)
+                if not chunk:
+                    selector.unregister(key.fileobj)
+                    continue
+                if key.data == "stdout":
+                    stdout_chunks.append(chunk)
+                else:
+                    stderr_chunks.append(chunk)
+                    if b"authentication required" in b"".join(stderr_chunks).lower():
+                        auth_required = True
+                        break
+            if auth_required:
+                break
+
+        if not auth_required and not timed_out:
+            try:
+                process.wait(timeout=max(0.0, deadline - time.monotonic()))
+                reaped = True
+            except subprocess.TimeoutExpired:
+                timed_out = True
+    finally:
+        selector.close()
+        if not reaped:
+            # Kill the whole process group before wait() reaps the leader, so process.pid
+            # cannot be reused and any descendant holding pipes open is terminated too.
+            with suppress(OSError):
+                os.killpg(process.pid, signal.SIGKILL)
+            with suppress(OSError, subprocess.TimeoutExpired):
+                process.wait(timeout=5)
+        with suppress(OSError, ValueError):
+            stdout.close()
+        with suppress(OSError, ValueError):
+            stderr.close()
+
+    if auth_required:
+        return None, _antigravity_error_message("Authentication required")
+    if timed_out:
+        return None, f"timed out after {timeout:g}s"
+
+    raw_stdout = b"".join(stdout_chunks).decode("utf-8", errors="replace")
+    if process.returncode != 0:
+        envelope_error = _antigravity_envelope_error(raw_stdout)
+        if envelope_error is not None:
+            return None, _antigravity_error_message(envelope_error)
+        raw_stderr = b"".join(stderr_chunks).decode("utf-8", errors="replace")
+        detail = [line.strip() for line in raw_stderr.splitlines() if line.strip()]
+        message = detail[-1] if detail else f"exited with code {process.returncode}"
+        return None, _antigravity_error_message(message)
+
+    return raw_stdout, None
+
+
+def probe_antigravity(executable: str = "agy", timeout: float = DEFAULT_TIMEOUT) -> ProviderUsage:
+    checked_at = _now()
+    if shutil.which(executable) is None:
+        return failed(ANTIGRAVITY_ID, ANTIGRAVITY_NAME, checked_at.isoformat(), "agy CLI not found")
+
+    command = [
+        executable,
+        "--print",
+        "/usage",
+        "--output-format",
+        "json",
+        "--log-file",
+        os.devnull,
+    ]
+    with _probe_workspace() as workspace:
+        output, error = _run_antigravity_usage(command, workspace, timeout)
+    if error is not None or output is None:
+        return failed(
+            ANTIGRAVITY_ID,
+            ANTIGRAVITY_NAME,
+            checked_at.isoformat(),
+            error or "agy produced no output",
+        )
+
+    windows = parse_antigravity_usage(output)
+    if not windows:
+        envelope_error = _antigravity_envelope_error(output)
+        message = (
+            _antigravity_error_message(envelope_error)
+            if envelope_error is not None
+            else "no usage windows in output (sign in with agy, or output format changed)"
+        )
+        return failed(ANTIGRAVITY_ID, ANTIGRAVITY_NAME, checked_at.isoformat(), message)
+    return build_provider(ANTIGRAVITY_ID, ANTIGRAVITY_NAME, "agyPrint", checked_at, windows)
+
+
+PROBES = {
+    CLAUDE_ID: probe_claude,
+    CODEX_ID: probe_codex,
+    GROK_ID: probe_grok,
+    ANTIGRAVITY_ID: probe_antigravity,
+}
+PROVIDER_NAMES = {
+    CLAUDE_ID: CLAUDE_NAME,
+    CODEX_ID: CODEX_NAME,
+    GROK_ID: GROK_NAME,
+    ANTIGRAVITY_ID: ANTIGRAVITY_NAME,
+}
 
 
 def probe_all(provider_ids: list[str], timeout: float = DEFAULT_TIMEOUT) -> list[ProviderUsage]:

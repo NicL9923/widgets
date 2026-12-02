@@ -16,6 +16,8 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from ai_usage.parsers import (
+    build_provider,
+    parse_antigravity_usage,
     parse_claude_usage,
     parse_codex_banked_resets,
     parse_codex_rate_limits,
@@ -692,3 +694,199 @@ class TestGrokParsing:
     )
     def test_fails_closed(self, response: object) -> None:
         assert parse_grok_billing(response) == ()
+
+
+def antigravity_envelope(groups: object, *, status: str = "SUCCESS", name: str = "usage") -> str:
+    return json.dumps(
+        {
+            "conversation_id": "",
+            "status": status,
+            "response": "",
+            "duration_seconds": 0,
+            "num_turns": 0,
+            "command": {"name": name, "data": {"groups": groups}},
+        }
+    )
+
+
+class TestAntigravityParsing:
+    def test_parses_real_output(self) -> None:
+        raw = (FIXTURES / "antigravity_usage.json").read_text(encoding="utf-8")
+        windows = parse_antigravity_usage(raw)
+
+        assert [w.label for w in windows] == [
+            "Session (Gemini Models)",
+            "Weekly (Gemini Models)",
+            "Session (Claude and GPT models)",
+            "Weekly (Claude and GPT models)",
+        ]
+        assert [w.used_percent for w in windows] == pytest.approx(
+            [
+                (1.0 - 0.9738298654556274) * 100.0,
+                (1.0 - 0.9471797347068787) * 100.0,
+                0.0,
+                0.0,
+            ]
+        )
+        assert [w.window_duration_mins for w in windows] == [300, 10080, 300, 10080]
+        assert windows[0].resets_at is not None
+        assert datetime.fromisoformat(windows[0].resets_at) == datetime.fromisoformat(
+            "2026-12-02T03:22:12+00:00"
+        )
+        assert windows[1].resets_at is not None
+        assert datetime.fromisoformat(windows[1].resets_at) == datetime.fromisoformat(
+            "2026-12-08T06:22:06+00:00"
+        )
+        # Unused buckets report Unix epoch zero instead of an active rolling timer.
+        assert windows[2].resets_at is None
+        assert windows[3].resets_at is None
+
+        checked_at = datetime(2026, 12, 2, 1, 38, tzinfo=UTC)
+        provider = build_provider("antigravity", "Antigravity", "agyPrint", checked_at, windows)
+        assert provider.ok
+        assert len(provider.windows) == 4
+        assert provider.primary_window is not None
+        assert provider.primary_window.label == "Session (Gemini Models)"
+
+    def test_primary_window_picks_most_consumed_shortest_window(self) -> None:
+        raw = antigravity_envelope(
+            [
+                {
+                    "name": "Gemini Models",
+                    "buckets": [
+                        {"window": "weekly", "remaining_fraction": 0.9},
+                        {"window": "5h", "remaining_fraction": 0.95},
+                    ],
+                },
+                {
+                    "name": "Claude and GPT models",
+                    "buckets": [
+                        {"window": "weekly", "remaining_fraction": 0.5},
+                        {"window": "5h", "remaining_fraction": 0.2},
+                    ],
+                },
+            ]
+        )
+        windows = parse_antigravity_usage(raw)
+        provider = build_provider(
+            "antigravity",
+            "Antigravity",
+            "agyPrint",
+            datetime(2026, 12, 2, 1, 0, tzinfo=UTC),
+            windows,
+        )
+        assert provider.primary_window is not None
+        assert provider.primary_window.label == "Session (Claude and GPT models)"
+        assert provider.primary_window.used_percent == pytest.approx(80.0)
+
+    def test_real_past_reset_is_preserved_so_finished_windows_drop(self) -> None:
+        raw = antigravity_envelope(
+            [
+                {
+                    "name": "Gemini Models",
+                    "buckets": [
+                        {
+                            "window": "5h",
+                            "remaining_fraction": 0.5,
+                            "reset_time": "2026-12-01T00:00:00Z",
+                        },
+                        {
+                            "window": "weekly",
+                            "remaining_fraction": 0.8,
+                            "reset_time": "2026-12-08T00:00:00Z",
+                        },
+                    ],
+                }
+            ]
+        )
+        windows = parse_antigravity_usage(raw)
+        provider = build_provider(
+            "antigravity",
+            "Antigravity",
+            "agyPrint",
+            datetime(2026, 12, 2, 1, 0, tzinfo=UTC),
+            windows,
+        )
+        assert [w.label for w in provider.windows] == ["Weekly (Gemini Models)"]
+
+    def test_exhausted_bucket_reports_hundred_percent(self) -> None:
+        raw = antigravity_envelope(
+            [{"name": "Gemini Models", "buckets": [{"window": "5h", "remaining_fraction": 0}]}]
+        )
+        windows = parse_antigravity_usage(raw)
+        assert len(windows) == 1
+        assert windows[0].used_percent == 100.0
+
+    def test_unknown_window_uses_cleaned_bucket_name(self) -> None:
+        raw = antigravity_envelope(
+            [
+                {
+                    "name": "Gemini Models",
+                    "buckets": [
+                        {
+                            "window": "daily",
+                            "name": "Daily Limit Remaining",
+                            "remaining_fraction": 0.75,
+                            "reset_time": "not a date",
+                        }
+                    ],
+                }
+            ]
+        )
+        windows = parse_antigravity_usage(raw)
+        assert len(windows) == 1
+        assert windows[0].label == "Daily (Gemini Models)"
+        assert windows[0].used_percent == pytest.approx(25.0)
+        assert windows[0].window_duration_mins is None
+        assert windows[0].resets_at is None
+
+    @pytest.mark.parametrize(
+        "bad_bucket",
+        [
+            pytest.param("not-a-dict", id="bucket-not-an-object"),
+            pytest.param({"window": "5h"}, id="missing-remaining-fraction"),
+            pytest.param({"window": "5h", "remaining_fraction": None}, id="null-remaining"),
+            pytest.param({"window": "5h", "remaining_fraction": True}, id="bool-remaining"),
+            pytest.param({"window": "5h", "remaining_fraction": "0.5"}, id="string-remaining"),
+            pytest.param({"window": "5h", "remaining_fraction": -0.01}, id="below-zero"),
+            pytest.param({"window": "5h", "remaining_fraction": 1.01}, id="above-one"),
+            pytest.param({"window": "5h", "remaining_fraction": 95}, id="percent-not-fraction"),
+            pytest.param({"window": "5h", "remaining_fraction": float("nan")}, id="nan"),
+        ],
+    )
+    def test_one_malformed_bucket_fails_the_whole_reading(self, bad_bucket: object) -> None:
+        """Returning only the valid buckets would hide a limit we failed to read."""
+        raw = antigravity_envelope(
+            [
+                {
+                    "name": "Gemini Models",
+                    "buckets": [
+                        {"window": "5h", "remaining_fraction": 0.9},
+                        bad_bucket,
+                    ],
+                }
+            ]
+        )
+        assert parse_antigravity_usage(raw) == ()
+
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            pytest.param("", id="empty"),
+            pytest.param("not json", id="malformed-json"),
+            pytest.param(json.dumps([1, 2]), id="not-an-object"),
+            pytest.param(antigravity_envelope([], status="ERROR"), id="error-status"),
+            pytest.param(antigravity_envelope([], name="models"), id="wrong-command"),
+            pytest.param(antigravity_envelope([]), id="no-groups"),
+            pytest.param(antigravity_envelope(["not-a-group"]), id="group-not-an-object"),
+            pytest.param(
+                antigravity_envelope([{"name": "Gemini", "buckets": "nope"}]),
+                id="buckets-not-a-list",
+            ),
+            pytest.param(
+                json.dumps({"status": "SUCCESS", "command": {"name": "usage"}}), id="no-data"
+            ),
+        ],
+    )
+    def test_fails_closed(self, raw: str) -> None:
+        assert parse_antigravity_usage(raw) == ()

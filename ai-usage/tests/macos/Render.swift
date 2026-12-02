@@ -15,7 +15,8 @@ struct RenderCheck {
         {"version":1,"providers":[
         {"id":"codex","displayName":"Codex","checkedAt":"\(checked)","stale":false,"primaryLabel":"Session","windows":[{"label":"Session","usedPercent":25,"resetsAt":"\(reset)"},{"label":"Weekly (Codex Spark)","usedPercent":90,"resetsAt":"\(reset)"}],"bankedResets":{"availableCount":1,"credits":[{"title":"Weekly reset","expiresAt":"\(reset)"}]}},
         {"id":"claude","displayName":"Claude Code","checkedAt":"\(checked)","stale":true,"error":"Refresh timed out. Showing the last reading.","primaryLabel":"Session","windows":[{"label":"Session","usedPercent":72,"resetsAt":"\(reset)"}]},
-        {"id":"grok","displayName":"Grok","checkedAt":"\(checked)","stale":false,"error":"Signed out. Run grok login in a terminal.","windows":[]}
+        {"id":"grok","displayName":"Grok","checkedAt":"\(checked)","stale":false,"error":"Signed out. Run grok login in a terminal.","windows":[]},
+        {"id":"antigravity","displayName":"Antigravity","checkedAt":"\(checked)","stale":false,"primaryLabel":"Session (Gemini Models)","windows":[{"label":"Session (Gemini Models)","usedPercent":3,"resetsAt":"\(reset)"},{"label":"Weekly (Gemini Models)","usedPercent":5,"resetsAt":"\(reset)"}]}
         ]}
         """
         let defaultsName = "ai-usage-render-test-" + UUID().uuidString

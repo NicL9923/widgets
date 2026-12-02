@@ -1,7 +1,7 @@
 # AI Usage
 
-A KDE Plasma 6 panel widget and macOS menu bar app that show live Claude Code, Codex, and Grok
-subscription usage. Shared rules live in the root `AGENTS.md`.
+A KDE Plasma 6 panel widget and macOS menu bar app that show live Claude Code, Codex, Grok,
+and Antigravity subscription usage. Shared rules live in the root `AGENTS.md`.
 
 ## Layout
 
@@ -24,12 +24,19 @@ Every probe is free — no tokens, no model calls:
 
 - **Codex**: `codex app-server`, then the JSON-RPC method `account/rateLimits/read`.
 - **Claude**: `claude --print /usage --output-format json`, with MCP disabled and stdin
-  closed.
+  closed. When no windows parse, `claude auth status` distinguishes a signed-out CLI from a
+  changed output format.
 - **Grok**: `grok agent --no-leader stdio`, then the ACP extension method `_x.ai/billing`.
   The leading underscore is required — it is the protocol's namespace for unstable
   methods, and `x.ai/billing` alone answers "Method not found". `--no-leader` keeps the
   probe out of the shared leader process the interactive CLI attaches to, so polling can
   never disturb a running session.
+- **Antigravity**: `agy --print /usage --output-format json --log-file /dev/null`, with stdin
+  closed. `agy` answers `/usage` locally with zero turns and zero tokens and emits structured
+  `command.data.groups[].buckets[]` quota data. Unused buckets carry the Unix epoch zero
+  timestamp (`1970-01-01T00:00:00Z`), which is normalized to no reset time; a signed-out
+  `agy` prints `"Authentication required"` to stderr and waits for OAuth, so the probe kills
+  its process group immediately on that prompt.
 
 Going through the vendor CLIs is a deliberate choice. The alternative — calling
 `chatgpt.com/backend-api/wham/usage`, `api.anthropic.com/api/oauth/usage`, and

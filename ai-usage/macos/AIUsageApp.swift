@@ -5,16 +5,14 @@ import SwiftUI
 struct UsageProvider: Identifiable {
     let id: String
     let name: String
-    var placeholder: String? = nil
 
     static let all = [
         UsageProvider(id: "codex", name: "Codex"),
         UsageProvider(id: "claude", name: "Claude Code"),
         UsageProvider(id: "grok", name: "Grok"),
-        UsageProvider(id: "antigravity", name: "Antigravity",
-                      placeholder: "Waiting for Antigravity to report usage over ACP."),
+        UsageProvider(id: "antigravity", name: "Antigravity"),
     ]
-    static let polledIDs = all.filter { $0.placeholder == nil }.map(\.id)
+    static let allIDs = all.map(\.id)
 }
 
 @MainActor
@@ -40,7 +38,7 @@ final class UsageModel: ObservableObject {
          }) {
         self.defaults = defaults
         self.reader = reader
-        let saved = defaults.stringArray(forKey: "providers") ?? UsageProvider.polledIDs
+        let saved = defaults.stringArray(forKey: "providers") ?? UsageProvider.allIDs
         menuBarProviders = UsageProvider.all.map(\.id).filter { saved.contains($0) }
         syncLogin()
         guard startPolling else { return }
@@ -81,7 +79,7 @@ final class UsageModel: ObservableObject {
         }
         let reader = self.reader
         DispatchQueue.global(qos: .utility).async {
-            let result = Result { try reader(resources, UsageProvider.polledIDs, force) }
+            let result = Result { try reader(resources, UsageProvider.allIDs, force) }
             DispatchQueue.main.async {
                 self.busy = false
                 switch result {
@@ -122,16 +120,14 @@ final class UsageModel: ObservableObject {
     /// Keep selected providers in a fixed order so failures never shift the other slots.
     func menuEntries(at date: Date) -> [MenuEntry] {
         UsageProvider.all.filter { menuBarProviders.contains($0.id) }.map { option in
-            let provider = option.placeholder == nil
-                ? report?.providers.first { $0.id == option.id } : nil
+            let provider = report?.providers.first { $0.id == option.id }
             let primary = provider?.primary(at: date)
             return MenuEntry(
                 id: option.id, name: option.name, usedPercent: primary?.usedPercent,
                 nearLimit: provider?.nearLimit(at: date) == true,
                 // A failed refresh leaves the previous reading on screen; say so.
                 stale: primary != nil && (provider?.stale == true || helperError != nil),
-                pending: option.placeholder == nil && provider == nil && busy,
-                placeholder: option.placeholder
+                pending: provider == nil && busy
             )
         }
     }
@@ -150,7 +146,6 @@ struct MenuEntry: Equatable {
     let nearLimit: Bool
     let stale: Bool
     let pending: Bool
-    let placeholder: String?
 
     var percentText: String {
         if let usedPercent { return "\(Int(usedPercent.rounded()))%" }
@@ -158,7 +153,6 @@ struct MenuEntry: Equatable {
     }
 
     var spokenSummary: String {
-        if let placeholder { return placeholder }
         guard let usedPercent else { return "\(name) " + (pending ? "loading" : "unavailable") }
         return "\(name) \(Int(usedPercent.rounded())) percent used"
             + (nearLimit ? ", a limit is at or above 85 percent" : "")

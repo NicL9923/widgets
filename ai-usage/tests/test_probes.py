@@ -3,12 +3,30 @@
 from __future__ import annotations
 
 import os
+import stat
 import subprocess
 import sys
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 
-from ai_usage.probes import _grok_error_message, _stdio_jsonrpc_request
+from ai_usage import probes
+from ai_usage.probes import (
+    _antigravity_error_message,
+    _grok_error_message,
+    _stdio_jsonrpc_request,
+    probe_antigravity,
+    probe_claude,
+)
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+def fake_executable(directory: Path, name: str, script: str) -> str:
+    path = directory / name
+    path.write_text(f"#!{sys.executable}\n{script}", encoding="utf-8")
+    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+    return str(path)
 
 
 def command(script: str, *arguments: str) -> list[str]:
@@ -114,3 +132,162 @@ def test_grok_sign_in_error_says_how_to_fix_it() -> None:
 
 def test_other_grok_errors_pass_through() -> None:
     assert _grok_error_message("timed out after 25s") == "timed out after 25s"
+
+
+def test_claude_signed_out_reports_login_instructions(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude-config"))
+    fake = fake_executable(
+        tmp_path,
+        "claude",
+        """import json, sys
+if sys.argv[1:3] == ['auth', 'status']:
+    print(json.dumps({'loggedIn': False, 'authMethod': 'none'}))
+    sys.exit(1)
+print(json.dumps({
+    'type': 'result',
+    'subtype': 'success',
+    'local_command': 'usage',
+    'result': 'Estimated cost:        $0.0000\\nUsage:                 0 input, 0 output',
+}))
+""",
+    )
+    reading = probe_claude(executable=fake, timeout=5)
+    assert reading.ok is False
+    assert reading.error is not None
+    assert "claude auth login" in reading.error
+
+
+def test_claude_logged_in_without_windows_keeps_format_error(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude-config"))
+    fake = fake_executable(
+        tmp_path,
+        "claude",
+        """import json, sys
+if sys.argv[1:3] == ['auth', 'status']:
+    print(json.dumps({'loggedIn': True, 'authMethod': 'apiKey'}))
+    sys.exit(0)
+print(json.dumps({'type': 'result', 'subtype': 'success', 'result': 'Estimated cost: $0.0000'}))
+""",
+    )
+    reading = probe_claude(executable=fake, timeout=5)
+    assert reading.ok is False
+    assert (
+        reading.error
+        == "no usage windows in output (subscription required, or output format changed)"
+    )
+
+
+def test_antigravity_sign_in_error_says_how_to_fix_it() -> None:
+    assert '"agy"' in _antigravity_error_message("Authentication required")
+
+
+def test_antigravity_probe_parses_real_fixture(tmp_path: Path, monkeypatch) -> None:
+    fixture = (FIXTURES / "antigravity_usage.json").read_text(encoding="utf-8")
+    fake = fake_executable(
+        tmp_path,
+        "agy",
+        f"""import sys
+assert sys.argv[1:5] == ['--print', '/usage', '--output-format', 'json']
+assert '--log-file' in sys.argv
+sys.stdout.write({fixture!r})
+""",
+    )
+    monkeypatch.setattr(probes, "_now", lambda: datetime(2026, 12, 2, 1, 38, tzinfo=UTC))
+    reading = probe_antigravity(executable=fake, timeout=5)
+    assert reading.ok is True
+    assert reading.source == "agyPrint"
+    assert [w.label for w in reading.windows] == [
+        "Session (Gemini Models)",
+        "Weekly (Gemini Models)",
+        "Session (Claude and GPT models)",
+        "Weekly (Claude and GPT models)",
+    ]
+
+
+def test_antigravity_probe_aborts_immediately_on_auth_prompt(tmp_path: Path) -> None:
+    pid_path = tmp_path / "agy.pid"
+    fake = fake_executable(
+        tmp_path,
+        "agy",
+        f"""import os, pathlib, sys, time
+pathlib.Path({str(pid_path)!r}).write_text(str(os.getpid()), encoding='utf-8')
+print('Authentication required. Please visit the URL to log in:', file=sys.stderr, flush=True)
+time.sleep(60)
+""",
+    )
+    started = time.monotonic()
+    reading = probe_antigravity(executable=fake, timeout=10)
+    elapsed = time.monotonic() - started
+
+    assert reading.ok is False
+    assert reading.error is not None
+    assert '"agy"' in reading.error
+    assert elapsed < 3
+    child_pid = int(pid_path.read_text(encoding="utf-8"))
+    status = subprocess.run(
+        ["/bin/ps", "-o", "stat=", "-p", str(child_pid)],
+        capture_output=True,
+        text=True,
+        check=False,
+    ).stdout.strip()
+    assert not status or status.startswith("Z")
+
+
+def test_antigravity_probe_surfaces_json_error_envelope(tmp_path: Path) -> None:
+    fake = fake_executable(
+        tmp_path,
+        "agy",
+        """import json, sys
+print(json.dumps({"status": "ERROR", "error": "backend unavailable"}))
+sys.exit(1)
+""",
+    )
+    reading = probe_antigravity(executable=fake, timeout=5)
+    assert reading.ok is False
+    assert reading.error == "backend unavailable"
+
+
+def test_antigravity_probe_timeout_kills_child(tmp_path: Path) -> None:
+    pid_path = tmp_path / "agy-timeout.pid"
+    fake = fake_executable(
+        tmp_path,
+        "agy",
+        f"""import os, pathlib, time
+pathlib.Path({str(pid_path)!r}).write_text(str(os.getpid()), encoding='utf-8')
+time.sleep(60)
+""",
+    )
+    reading = probe_antigravity(executable=fake, timeout=1)
+    assert reading.ok is False
+    assert reading.error == "timed out after 1s"
+    child_pid = int(pid_path.read_text(encoding="utf-8"))
+    status = subprocess.run(
+        ["/bin/ps", "-o", "stat=", "-p", str(child_pid)],
+        capture_output=True,
+        text=True,
+        check=False,
+    ).stdout.strip()
+    assert not status or status.startswith("Z")
+
+
+def test_antigravity_probe_timeout_kills_descendant_holding_stdout_open(tmp_path: Path) -> None:
+    descendant_pid_path = tmp_path / "agy-descendant.pid"
+    fake = fake_executable(
+        tmp_path,
+        "agy",
+        f"""import pathlib, subprocess, sys
+descendant = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])
+pathlib.Path({str(descendant_pid_path)!r}).write_text(str(descendant.pid), encoding='utf-8')
+""",
+    )
+    reading = probe_antigravity(executable=fake, timeout=1)
+    assert reading.ok is False
+    assert reading.error == "timed out after 1s"
+    descendant_pid = int(descendant_pid_path.read_text(encoding="utf-8"))
+    status = subprocess.run(
+        ["/bin/ps", "-o", "stat=", "-p", str(descendant_pid)],
+        capture_output=True,
+        text=True,
+        check=False,
+    ).stdout.strip()
+    assert not status or status.startswith("Z")

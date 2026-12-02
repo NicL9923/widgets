@@ -143,12 +143,11 @@ PlasmaExtras.Representation {
 
                     PlasmaComponents.Label {
                         Layout.fillWidth: true
-                        visible: !!modelData.placeholderText
-                                 || (root.loaded && (!providerCard.hasReading || !!usage.error))
+                        visible: root.loaded && (!providerCard.hasReading || !!usage.error)
                         wrapMode: Text.WordWrap
                         font: Kirigami.Theme.smallFont
-                        color: modelData.placeholderText ? Kirigami.Theme.textColor : Kirigami.Theme.negativeTextColor
-                        text: modelData.placeholderText || usage.error || i18n("Unavailable")
+                        color: Kirigami.Theme.negativeTextColor
+                        text: usage.error || i18n("Unavailable")
                     }
 
                     ColumnLayout {

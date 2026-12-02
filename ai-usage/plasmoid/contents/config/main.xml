@@ -17,6 +17,9 @@
     <entry name="showGrok" type="Bool">
       <default>true</default>
     </entry>
+    <entry name="showAntigravity" type="Bool">
+      <default>true</default>
+    </entry>
     <entry name="showCodexInPanel" type="Bool">
       <default>true</default>
     </entry>
@@ -27,7 +30,7 @@
       <default>true</default>
     </entry>
     <entry name="showAntigravityInPanel" type="Bool">
-      <default>false</default>
+      <default>true</default>
     </entry>
     <entry name="showProviderLabels" type="Bool">
       <default>false</default>

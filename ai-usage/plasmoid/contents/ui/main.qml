@@ -22,15 +22,11 @@ PlasmoidItem {
     readonly property var enabledProviders: [
         {id: "codex", displayName: "Codex", panelKey: "showCodexInPanel", enabled: Plasmoid.configuration.showCodex},
         {id: "claude", displayName: "Claude Code", panelKey: "showClaudeInPanel", enabled: Plasmoid.configuration.showClaude},
-        {id: "grok", displayName: "Grok", panelKey: "showGrokInPanel", enabled: Plasmoid.configuration.showGrok}
+        {id: "grok", displayName: "Grok", panelKey: "showGrokInPanel", enabled: Plasmoid.configuration.showGrok},
+        {id: "antigravity", displayName: "Antigravity", panelKey: "showAntigravityInPanel", enabled: Plasmoid.configuration.showAntigravity}
     ].filter(provider => provider.enabled)
 
-    readonly property var providers: enabledProviders.concat({
-        id: "antigravity",
-        displayName: "Antigravity",
-        panelKey: "showAntigravityInPanel",
-        placeholderText: i18n("Waiting for Antigravity to report usage over ACP.")
-    })
+    readonly property var providers: enabledProviders
     readonly property var panelProviders: providers
         .filter(provider => Plasmoid.configuration[provider.panelKey])
         .map(provider => root.providerUsage(provider))
@@ -50,8 +46,6 @@ PlasmoidItem {
     readonly property string refreshCommand: helper + providerFlags + " --refresh"
 
     function providerUsage(provider) {
-        if (provider.placeholderText)
-            return provider;
         const reading = root.readings.find(reading => reading.id === provider.id);
         if (reading)
             return reading;
@@ -118,8 +112,6 @@ PlasmoidItem {
     }
 
     function providerSummary(provider) {
-        if (provider.placeholderText)
-            return provider.displayName + "\n" + provider.placeholderText;
         if (!provider.hasReading)
             return !root.loaded ? i18n("%1: loading", provider.displayName)
                 : i18n("%1: unavailable. %2", provider.displayName, provider.error || "");

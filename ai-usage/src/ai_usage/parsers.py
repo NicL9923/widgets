@@ -442,6 +442,124 @@ def parse_grok_billing(response: Any) -> tuple[UsageWindow, ...]:
     return tuple(windows)
 
 
+ANTIGRAVITY_WINDOWS: dict[str, tuple[str, int]] = {
+    "5h": ("Session", SESSION_WINDOW_MINS),
+    "weekly": ("Weekly", WEEKLY_WINDOW_MINS),
+}
+ANTIGRAVITY_NAME_SUFFIX_RE = re.compile(r"\s+limit remaining$", re.IGNORECASE)
+
+
+def _antigravity_reset(value: Any) -> str | None:
+    """Read one of Antigravity's RFC-3339 reset timestamps.
+
+    Unused buckets carry the zero Unix epoch ("1970-01-01T00:00:00Z") because no rolling
+    window has started yet. Treat that sentinel as absent rather than a reset from 1970,
+    while preserving real past timestamps so finished windows are still dropped.
+    """
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.astimezone()
+    if parsed.timestamp() <= 0:
+        return None
+    return parsed.astimezone().isoformat()
+
+
+def _antigravity_bucket_window(bucket: Any, group_name: str | None) -> UsageWindow | None:
+    if not isinstance(bucket, dict):
+        return None
+    raw_remaining = bucket.get("remaining_fraction")
+    if isinstance(raw_remaining, bool) or not isinstance(raw_remaining, (int, float)):
+        return None
+    remaining = float(raw_remaining)
+    if not math.isfinite(remaining) or remaining < 0.0 or remaining > 1.0:
+        return None
+    used_percent = valid_percent((1.0 - remaining) * 100.0)
+    if used_percent is None:
+        return None
+
+    raw_window = bucket.get("window")
+    window_key = raw_window.strip().lower() if isinstance(raw_window, str) else ""
+    if window_key in ANTIGRAVITY_WINDOWS:
+        base_label, duration_mins = ANTIGRAVITY_WINDOWS[window_key]
+    else:
+        raw_name = bucket.get("name")
+        cleaned = (
+            ANTIGRAVITY_NAME_SUFFIX_RE.sub("", raw_name.strip())
+            if isinstance(raw_name, str) and raw_name.strip()
+            else ""
+        )
+        fallback = raw_window.strip() if isinstance(raw_window, str) and raw_window.strip() else ""
+        base_label = cleaned or fallback or "Plan"
+        duration_mins = None
+
+    label = f"{base_label} ({group_name})" if group_name else base_label
+    return UsageWindow(
+        label=label,
+        used_percent=used_percent,
+        window_duration_mins=duration_mins,
+        resets_at=_antigravity_reset(bucket.get("reset_time")),
+        is_primary=False,
+    )
+
+
+def parse_antigravity_usage(output: str) -> tuple[UsageWindow, ...]:
+    """Parse the JSON envelope emitted by `agy --print /usage --output-format json`.
+
+    Every reported group and bucket must parse cleanly; if any bucket is unreadable or
+    out of range, fail the whole reading rather than hiding a limit.
+    """
+    try:
+        decoded = json.loads(output)
+    except (json.JSONDecodeError, TypeError):
+        return ()
+    if not isinstance(decoded, dict) or decoded.get("status") != "SUCCESS":
+        return ()
+
+    command = decoded.get("command")
+    if not isinstance(command, dict) or command.get("name") != "usage":
+        return ()
+    data = command.get("data")
+    if not isinstance(data, dict):
+        return ()
+    groups = data.get("groups")
+    if not isinstance(groups, list):
+        return ()
+
+    windows: list[UsageWindow] = []
+    for group in groups:
+        if not isinstance(group, dict):
+            return ()
+        buckets = group.get("buckets")
+        if not isinstance(buckets, list):
+            return ()
+        raw_group_name = group.get("name")
+        group_name = (
+            raw_group_name.strip()
+            if isinstance(raw_group_name, str) and raw_group_name.strip()
+            else None
+        )
+        group_windows: list[UsageWindow] = []
+        for bucket in buckets:
+            window = _antigravity_bucket_window(bucket, group_name)
+            if window is None:
+                return ()
+            group_windows.append(window)
+        # Put shorter windows (5h session) ahead of longer ones (weekly) within each group,
+        # matching Claude and Codex. Leaving `is_primary=False` lets `ProviderUsage.primary_window`
+        # surface whichever shortest window is most consumed.
+        group_windows.sort(
+            key=lambda w: w.window_duration_mins if w.window_duration_mins is not None else math.inf
+        )
+        windows.extend(group_windows)
+
+    return tuple(windows)
+
+
 def build_provider(
     provider_id: str,
     display_name: str,

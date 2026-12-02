@@ -101,7 +101,7 @@ test('provider marks use names no icon theme ships', () => {
     const dir = path.join(__dirname, '../plasmoid/contents/icons');
     const main = fs.readFileSync(path.join(__dirname, '../plasmoid/contents/ui/main.qml'), 'utf8');
     assert.match(main, /"\.\.\/icons\/aiusage-mark-" \+ providerId \+ "\.svg"/);
-    for (const id of ['codex', 'claude', 'grok'])
+    for (const id of ['codex', 'claude', 'grok', 'antigravity'])
         assert.ok(fs.existsSync(path.join(dir, `aiusage-mark-${id}.svg`)), id);
     for (const name of fs.readdirSync(dir))
         assert.match(name, /^aiusage-mark-/);

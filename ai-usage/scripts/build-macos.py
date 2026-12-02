@@ -40,7 +40,7 @@ def verify_install(destination: Path, config: dict) -> None:
         PYTHONNOUSERSITE="1",
         PYTHONSAFEPATH="1",
     )
-    for provider in ("codex", "claude", "grok"):
+    for provider in ("codex", "claude", "grok", "agy"):
         found = shutil.which(provider, path=config["path"]) is not None
         print(f"{provider} CLI: {'found' if found else 'not found'}")
     result = subprocess.run(
