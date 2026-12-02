@@ -27,7 +27,7 @@ OAuth tokens, make model calls, or add anything to your bill.
 | Codex | `codex app-server` |
 | Claude Code | `claude --print /usage` |
 | Grok | `grok agent` |
-| Antigravity | `agy --print /usage` |
+| Antigravity | `agy usage` |
 
 ## Requirements
 

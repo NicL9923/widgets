@@ -31,12 +31,14 @@ Every probe is free — no tokens, no model calls:
   methods, and `x.ai/billing` alone answers "Method not found". `--no-leader` keeps the
   probe out of the shared leader process the interactive CLI attaches to, so polling can
   never disturb a running session.
-- **Antigravity**: `agy --print /usage --output-format json --log-file /dev/null`, with stdin
-  closed. `agy` answers `/usage` locally with zero turns and zero tokens and emits structured
-  `command.data.groups[].buckets[]` quota data. Unused buckets carry the Unix epoch zero
-  timestamp (`1970-01-01T00:00:00Z`), which is normalized to no reset time; a signed-out
-  `agy` prints `"Authentication required"` to stderr and waits for OAuth, so the probe kills
-  its process group immediately on that prompt.
+- **Antigravity**: `agy --log-file /dev/null usage --json`, with stdin closed. `agy usage`
+  (added in Antigravity CLI 1.5.22) queries quota without starting a conversation and emits
+  structured `command.data.groups[].buckets[]` data. Placing `--log-file /dev/null` before
+  `usage` suppresses per-poll log files under `~/.gemini/antigravity-cli/log/`. Unused
+  buckets carry the Unix epoch zero timestamp (`1970-01-01T00:00:00Z`), which is normalized
+  to no reset time; a signed-out `agy usage` exits immediately with a sign-in error, and the
+  probe still watches stderr and kills its process group on an interactive auth prompt or
+  timeout.
 
 Going through the vendor CLIs is a deliberate choice. The alternative — calling
 `chatgpt.com/backend-api/wham/usage`, `api.anthropic.com/api/oauth/usage`, and

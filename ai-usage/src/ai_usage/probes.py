@@ -443,7 +443,8 @@ def probe_grok(executable: str = "grok", timeout: float = DEFAULT_TIMEOUT) -> Pr
 
 def _antigravity_error_message(error: str) -> str:
     """Turn Antigravity's auth prompt or error into the step that fixes it."""
-    if "authentication required" in error.lower():
+    lowered = error.lower()
+    if "authentication required" in lowered or "please sign in" in lowered:
         return 'Signed out of the Antigravity CLI. Run "agy" in a terminal to sign back in.'
     return error
 
@@ -463,12 +464,13 @@ def _antigravity_envelope_error(output: str) -> str | None:
 def _run_antigravity_usage(
     command: list[str], cwd: Path, timeout: float
 ) -> tuple[str | None, str | None]:
-    """Run `agy --print /usage` without letting a signed-out OAuth prompt hang.
+    """Run `agy --log-file /dev/null usage --json` in an isolated process group.
 
-    When signed out, `agy --print /usage` prints "Authentication required" to stderr and
-    waits 60s for an OAuth callback even with stdin closed. Multiplex stdout and stderr on
-    the main thread and kill the isolated process group before reaping `process` if that
-    prompt appears or the deadline expires.
+    Signed-out `agy usage` exits immediately with a sign-in error, while older or
+    interactive auth flows can print "Authentication required" to stderr and wait for an
+    OAuth callback even with stdin closed. Multiplex stdout and stderr on the main thread
+    and kill the isolated process group before reaping `process` if that prompt appears or
+    the deadline expires.
     """
     try:
         process = subprocess.Popen(
@@ -556,6 +558,11 @@ def _run_antigravity_usage(
         if envelope_error is not None:
             return None, _antigravity_error_message(envelope_error)
         raw_stderr = b"".join(stderr_chunks).decode("utf-8", errors="replace")
+        if "usage of agy:" in raw_stderr.lower() or "usage of agy:" in raw_stdout.lower():
+            return (
+                None,
+                'Antigravity CLI does not support "agy usage" yet. Run "agy update" in a terminal.',
+            )
         detail = [line.strip() for line in raw_stderr.splitlines() if line.strip()]
         message = detail[-1] if detail else f"exited with code {process.returncode}"
         return None, _antigravity_error_message(message)
@@ -570,12 +577,10 @@ def probe_antigravity(executable: str = "agy", timeout: float = DEFAULT_TIMEOUT)
 
     command = [
         executable,
-        "--print",
-        "/usage",
-        "--output-format",
-        "json",
         "--log-file",
         os.devnull,
+        "usage",
+        "--json",
     ]
     with _probe_workspace() as workspace:
         output, error = _run_antigravity_usage(command, workspace, timeout)
@@ -596,7 +601,7 @@ def probe_antigravity(executable: str = "agy", timeout: float = DEFAULT_TIMEOUT)
             else "no usage windows in output (sign in with agy, or output format changed)"
         )
         return failed(ANTIGRAVITY_ID, ANTIGRAVITY_NAME, checked_at.isoformat(), message)
-    return build_provider(ANTIGRAVITY_ID, ANTIGRAVITY_NAME, "agyPrint", checked_at, windows)
+    return build_provider(ANTIGRAVITY_ID, ANTIGRAVITY_NAME, "agyUsage", checked_at, windows)
 
 
 PROBES = {

@@ -508,7 +508,7 @@ def _antigravity_bucket_window(bucket: Any, group_name: str | None) -> UsageWind
 
 
 def parse_antigravity_usage(output: str) -> tuple[UsageWindow, ...]:
-    """Parse the JSON envelope emitted by `agy --print /usage --output-format json`.
+    """Parse the JSON envelope emitted by `agy usage --json`.
 
     Every reported group and bucket must parse cleanly; if any bucket is unreadable or
     out of range, fail the whole reading rather than hiding a limit.

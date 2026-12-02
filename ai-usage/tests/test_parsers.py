@@ -722,8 +722,8 @@ class TestAntigravityParsing:
         ]
         assert [w.used_percent for w in windows] == pytest.approx(
             [
-                (1.0 - 0.9738298654556274) * 100.0,
-                (1.0 - 0.9471797347068787) * 100.0,
+                (1.0 - 0.9721701145172119) * 100.0,
+                (1.0 - 0.9163342118263245) * 100.0,
                 0.0,
                 0.0,
             ]
@@ -731,7 +731,7 @@ class TestAntigravityParsing:
         assert [w.window_duration_mins for w in windows] == [300, 10080, 300, 10080]
         assert windows[0].resets_at is not None
         assert datetime.fromisoformat(windows[0].resets_at) == datetime.fromisoformat(
-            "2026-12-02T03:22:12+00:00"
+            "2026-12-02T16:56:08+00:00"
         )
         assert windows[1].resets_at is not None
         assert datetime.fromisoformat(windows[1].resets_at) == datetime.fromisoformat(
@@ -741,8 +741,8 @@ class TestAntigravityParsing:
         assert windows[2].resets_at is None
         assert windows[3].resets_at is None
 
-        checked_at = datetime(2026, 12, 2, 1, 38, tzinfo=UTC)
-        provider = build_provider("antigravity", "Antigravity", "agyPrint", checked_at, windows)
+        checked_at = datetime(2026, 12, 2, 12, 20, tzinfo=UTC)
+        provider = build_provider("antigravity", "Antigravity", "agyUsage", checked_at, windows)
         assert provider.ok
         assert len(provider.windows) == 4
         assert provider.primary_window is not None
@@ -771,7 +771,7 @@ class TestAntigravityParsing:
         provider = build_provider(
             "antigravity",
             "Antigravity",
-            "agyPrint",
+            "agyUsage",
             datetime(2026, 12, 2, 1, 0, tzinfo=UTC),
             windows,
         )
@@ -803,7 +803,7 @@ class TestAntigravityParsing:
         provider = build_provider(
             "antigravity",
             "Antigravity",
-            "agyPrint",
+            "agyUsage",
             datetime(2026, 12, 2, 1, 0, tzinfo=UTC),
             windows,
         )

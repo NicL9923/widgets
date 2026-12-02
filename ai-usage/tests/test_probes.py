@@ -179,6 +179,9 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'result': 'Estimated c
 
 def test_antigravity_sign_in_error_says_how_to_fix_it() -> None:
     assert '"agy"' in _antigravity_error_message("Authentication required")
+    assert '"agy"' in _antigravity_error_message(
+        "Error: Please sign in to view account usage. Launch the CLI without arguments to sign in."
+    )
 
 
 def test_antigravity_probe_parses_real_fixture(tmp_path: Path, monkeypatch) -> None:
@@ -186,22 +189,59 @@ def test_antigravity_probe_parses_real_fixture(tmp_path: Path, monkeypatch) -> N
     fake = fake_executable(
         tmp_path,
         "agy",
-        f"""import sys
-assert sys.argv[1:5] == ['--print', '/usage', '--output-format', 'json']
-assert '--log-file' in sys.argv
+        f"""import os, sys
+assert sys.argv[1:] == ['--log-file', os.devnull, 'usage', '--json']
 sys.stdout.write({fixture!r})
 """,
     )
-    monkeypatch.setattr(probes, "_now", lambda: datetime(2026, 12, 2, 1, 38, tzinfo=UTC))
+    monkeypatch.setattr(probes, "_now", lambda: datetime(2026, 12, 2, 12, 20, tzinfo=UTC))
     reading = probe_antigravity(executable=fake, timeout=5)
     assert reading.ok is True
-    assert reading.source == "agyPrint"
+    assert reading.source == "agyUsage"
     assert [w.label for w in reading.windows] == [
         "Session (Gemini Models)",
         "Weekly (Gemini Models)",
         "Session (Claude and GPT models)",
         "Weekly (Claude and GPT models)",
     ]
+
+
+def test_antigravity_probe_reports_signed_out_usage_subcommand(tmp_path: Path) -> None:
+    fake = fake_executable(
+        tmp_path,
+        "agy",
+        """import sys
+print(
+    'Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.',
+    file=sys.stderr,
+)
+sys.exit(1)
+""",
+    )
+    reading = probe_antigravity(executable=fake, timeout=5)
+    assert reading.ok is False
+    assert (
+        reading.error
+        == 'Signed out of the Antigravity CLI. Run "agy" in a terminal to sign back in.'
+    )
+
+
+def test_antigravity_probe_reports_older_cli_without_usage_subcommand(tmp_path: Path) -> None:
+    fake = fake_executable(
+        tmp_path,
+        "agy",
+        """import sys
+print(
+    'Usage of agy:\\n  --print\\nAvailable subcommands:\\n  update          Update CLI',
+    file=sys.stderr,
+)
+sys.exit(1)
+""",
+    )
+    reading = probe_antigravity(executable=fake, timeout=5)
+    assert reading.ok is False
+    assert reading.error is not None
+    assert '"agy update"' in reading.error
 
 
 def test_antigravity_probe_aborts_immediately_on_auth_prompt(tmp_path: Path) -> None:
