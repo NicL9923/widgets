@@ -12,7 +12,7 @@ helper="${bin_dir}/ai-usage"
 # The helper runs from a copy, so switching branches or deleting a worktree never changes
 # or breaks the installed widget. Rerun this script to pick up new code.
 lib_dir="${XDG_DATA_HOME:-${HOME}/.local/share}/ai-usage-widget"
-applet_id="com.nicl9923.aiusage"
+applet_id="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["KPlugin"]["Id"])' "${repo_root}/plasmoid/metadata.json")"
 
 restart_plasma=false
 for arg in "$@"; do

@@ -16,6 +16,25 @@ import sys
 import tempfile
 from pathlib import Path
 
+# The installer can run before project setup (no venv), so import directly from stdlib-only src/.
+_SRC_DIR = str(Path(__file__).resolve().parents[1] / "src")
+if _SRC_DIR not in sys.path:
+    sys.path.insert(0, _SRC_DIR)
+
+from ai_usage import __version__  # noqa: E402
+from ai_usage.providers import (  # noqa: E402
+    CONTRACT_VERSION,
+    FORWARDED_ENV_VARS,
+    MACOS_BUNDLE_ID,
+    PROVIDER_CLIS,
+)
+
+PYTHON_ISOLATION_ENV: dict[str, str] = {
+    "PYTHONDONTWRITEBYTECODE": "1",
+    "PYTHONNOUSERSITE": "1",
+    "PYTHONSAFEPATH": "1",
+}
+
 
 def base_python_path(executable: str) -> str:
     """Use Homebrew's stable formula path instead of a patch-specific Cellar binary."""
@@ -32,15 +51,12 @@ def base_python_path(executable: str) -> str:
 
 def verify_install(destination: Path, config: dict) -> None:
     """Validate the packaged helper without requiring every provider to be signed in."""
-    environment = {**os.environ, **config["environment"]}
+    environment = {**os.environ, **config["environment"], **PYTHON_ISOLATION_ENV}
     environment.update(
         PATH=config["path"],
-        PYTHONDONTWRITEBYTECODE="1",
         PYTHONPATH=str(destination / "Contents/Resources/helper"),
-        PYTHONNOUSERSITE="1",
-        PYTHONSAFEPATH="1",
     )
-    for provider in ("codex", "claude", "grok", "agy"):
+    for provider in PROVIDER_CLIS:
         found = shutil.which(provider, path=config["path"]) is not None
         print(f"{provider} CLI: {'found' if found else 'not found'}")
     result = subprocess.run(
@@ -56,7 +72,7 @@ def verify_install(destination: Path, config: dict) -> None:
         raise RuntimeError("The installed helper failed. Check Python and rerun the installer.")
     try:
         report = json.loads(result.stdout)
-        if report["version"] != 1 or not isinstance(report["providers"], list):
+        if report["version"] != CONTRACT_VERSION or not isinstance(report["providers"], list):
             raise ValueError("Unsupported helper report")
     except (ValueError, KeyError, TypeError) as error:
         raise RuntimeError("The installed helper did not return a usage report.") from error
@@ -71,13 +87,15 @@ def verify_install(destination: Path, config: dict) -> None:
 def write_launcher(launcher: Path, destination: Path, config: dict) -> None:
     launcher.parent.mkdir(parents=True, exist_ok=True)
     helper_path = destination / "Contents/Resources/helper"
+    env_assignments = [
+        *(shlex.quote(f"{key}={value}") for key, value in PYTHON_ISOLATION_ENV.items()),
+        *(shlex.quote(f"{key}={value}") for key, value in config["environment"].items()),
+        shlex.quote(f"PYTHONPATH={helper_path}"),
+        shlex.quote(f"PATH={config['path']}"),
+    ]
     launcher.write_text(
-        "#!/bin/sh\nexec env PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1 PYTHONSAFEPATH=1 "
-        + " ".join(shlex.quote(key + "=" + value) for key, value in config["environment"].items())
-        + " "
-        + shlex.quote("PYTHONPATH=" + str(helper_path))
-        + " "
-        + shlex.quote("PATH=" + config["path"])
+        "#!/bin/sh\nexec env "
+        + " ".join(env_assignments)
         + " "
         + shlex.quote(config["python"])
         + ' -m ai_usage "$@"\n',
@@ -163,15 +181,7 @@ def main() -> None:
             "python": python,
             "path": os.environ.get("PATH", "/usr/bin:/bin"),
             "environment": {
-                key: os.environ[key]
-                for key in (
-                    "CODEX_HOME",
-                    "CLAUDE_CONFIG_DIR",
-                    "XDG_CACHE_HOME",
-                    "XDG_CONFIG_HOME",
-                    "XDG_DATA_HOME",
-                )
-                if key in os.environ
+                key: os.environ[key] for key in FORWARDED_ENV_VARS if key in os.environ
             },
         }
         (resources / "helper.json").write_text(json.dumps(config), encoding="utf-8")
@@ -179,11 +189,11 @@ def main() -> None:
             plistlib.dump(
                 {
                     "CFBundleExecutable": "AIUsage",
-                    "CFBundleIdentifier": "com.nicl9923.aiusage.macos",
+                    "CFBundleIdentifier": MACOS_BUNDLE_ID,
                     "CFBundleName": "AI Usage",
                     "CFBundleDisplayName": "AI Usage",
                     "CFBundlePackageType": "APPL",
-                    "CFBundleShortVersionString": "0.1.0",
+                    "CFBundleShortVersionString": __version__,
                     "CFBundleVersion": "1",
                     "LSMinimumSystemVersion": "14.0",
                     "LSUIElement": True,
@@ -209,7 +219,7 @@ def main() -> None:
                 ],
                 check=True,
             )
-            subprocess.run([str(support), str(destination)], check=True)
+            subprocess.run([str(support), str(destination), MACOS_BUNDLE_ID], check=True)
             destination.rename(backup)
         try:
             app.rename(destination)

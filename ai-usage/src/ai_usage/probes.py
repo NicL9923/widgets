@@ -26,6 +26,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from . import __version__
 from .models import ProviderUsage, failed
 from .parsers import (
     build_provider,
@@ -35,15 +36,16 @@ from .parsers import (
     parse_codex_rate_limits,
     parse_grok_billing,
 )
+from .providers import PROVIDER_NAMES, PROVIDERS_BY_ID
 
-CLAUDE_ID = "claude"
-CLAUDE_NAME = "Claude Code"
 CODEX_ID = "codex"
-CODEX_NAME = "Codex"
+CODEX_NAME = PROVIDERS_BY_ID[CODEX_ID].display_name
+CLAUDE_ID = "claude"
+CLAUDE_NAME = PROVIDERS_BY_ID[CLAUDE_ID].display_name
 GROK_ID = "grok"
-GROK_NAME = "Grok"
+GROK_NAME = PROVIDERS_BY_ID[GROK_ID].display_name
 ANTIGRAVITY_ID = "antigravity"
-ANTIGRAVITY_NAME = "Antigravity"
+ANTIGRAVITY_NAME = PROVIDERS_BY_ID[ANTIGRAVITY_ID].display_name
 
 # Grok namespaces its ACP extensions under a leading underscore, per the protocol's
 # convention for unstable methods. Without it the agent answers "Method not found".
@@ -262,10 +264,17 @@ def _claude_signed_out(
     return isinstance(status, dict) and status.get("loggedIn") is False
 
 
-def probe_claude(executable: str = "claude", timeout: float = DEFAULT_TIMEOUT) -> ProviderUsage:
+def probe_claude(
+    executable: str = PROVIDERS_BY_ID[CLAUDE_ID].cli, timeout: float = DEFAULT_TIMEOUT
+) -> ProviderUsage:
     checked_at = _now()
     if shutil.which(executable) is None:
-        return failed(CLAUDE_ID, CLAUDE_NAME, checked_at.isoformat(), "claude CLI not found")
+        return failed(
+            CLAUDE_ID,
+            CLAUDE_NAME,
+            checked_at.isoformat(),
+            f"{PROVIDERS_BY_ID[CLAUDE_ID].cli} CLI not found",
+        )
 
     environment = {
         **os.environ,
@@ -446,10 +455,17 @@ def _stop_jsonrpc_process(
             stdout.close()
 
 
-def probe_codex(executable: str = "codex", timeout: float = DEFAULT_TIMEOUT) -> ProviderUsage:
+def probe_codex(
+    executable: str = PROVIDERS_BY_ID[CODEX_ID].cli, timeout: float = DEFAULT_TIMEOUT
+) -> ProviderUsage:
     checked_at = _now()
     if shutil.which(executable) is None:
-        return failed(CODEX_ID, CODEX_NAME, checked_at.isoformat(), "codex CLI not found")
+        return failed(
+            CODEX_ID,
+            CODEX_NAME,
+            checked_at.isoformat(),
+            f"{PROVIDERS_BY_ID[CODEX_ID].cli} CLI not found",
+        )
 
     result, error = _stdio_jsonrpc_request(
         [executable, "app-server"],
@@ -461,7 +477,7 @@ def probe_codex(executable: str = "codex", timeout: float = DEFAULT_TIMEOUT) -> 
                     "clientInfo": {
                         "name": "ai-usage-widget",
                         "title": "AI Usage Widget",
-                        "version": "0.1.0",
+                        "version": __version__,
                     }
                 },
             },
@@ -519,10 +535,17 @@ def _grok_error_message(error: str) -> str:
     return error
 
 
-def probe_grok(executable: str = "grok", timeout: float = DEFAULT_TIMEOUT) -> ProviderUsage:
+def probe_grok(
+    executable: str = PROVIDERS_BY_ID[GROK_ID].cli, timeout: float = DEFAULT_TIMEOUT
+) -> ProviderUsage:
     checked_at = _now()
     if shutil.which(executable) is None:
-        return failed(GROK_ID, GROK_NAME, checked_at.isoformat(), "grok CLI not found")
+        return failed(
+            GROK_ID,
+            GROK_NAME,
+            checked_at.isoformat(),
+            f"{PROVIDERS_BY_ID[GROK_ID].cli} CLI not found",
+        )
 
     # `--no-leader` keeps the probe out of the shared leader process the interactive CLI
     # attaches to, so polling can never disturb a running Grok session. The exchange
@@ -613,10 +636,17 @@ def _run_antigravity_usage(
     return raw_stdout, None
 
 
-def probe_antigravity(executable: str = "agy", timeout: float = DEFAULT_TIMEOUT) -> ProviderUsage:
+def probe_antigravity(
+    executable: str = PROVIDERS_BY_ID[ANTIGRAVITY_ID].cli, timeout: float = DEFAULT_TIMEOUT
+) -> ProviderUsage:
     checked_at = _now()
     if shutil.which(executable) is None:
-        return failed(ANTIGRAVITY_ID, ANTIGRAVITY_NAME, checked_at.isoformat(), "agy CLI not found")
+        return failed(
+            ANTIGRAVITY_ID,
+            ANTIGRAVITY_NAME,
+            checked_at.isoformat(),
+            f"{PROVIDERS_BY_ID[ANTIGRAVITY_ID].cli} CLI not found",
+        )
 
     command = [
         executable,
@@ -648,16 +678,10 @@ def probe_antigravity(executable: str = "agy", timeout: float = DEFAULT_TIMEOUT)
 
 
 PROBES = {
-    CLAUDE_ID: probe_claude,
     CODEX_ID: probe_codex,
+    CLAUDE_ID: probe_claude,
     GROK_ID: probe_grok,
     ANTIGRAVITY_ID: probe_antigravity,
-}
-PROVIDER_NAMES = {
-    CLAUDE_ID: CLAUDE_NAME,
-    CODEX_ID: CODEX_NAME,
-    GROK_ID: GROK_NAME,
-    ANTIGRAVITY_ID: ANTIGRAVITY_NAME,
 }
 
 

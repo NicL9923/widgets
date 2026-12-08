@@ -2,8 +2,10 @@
 import AppKit
 
 let destination = URL(fileURLWithPath: CommandLine.arguments[1]).standardizedFileURL
+let bundleIdentifier = CommandLine.arguments.count > 2
+    ? CommandLine.arguments[2] : "com.nicl9923.aiusage.macos"
 let applications = NSRunningApplication.runningApplications(
-    withBundleIdentifier: "com.nicl9923.aiusage.macos"
+    withBundleIdentifier: bundleIdentifier
 ).filter { $0.bundleURL?.standardizedFileURL == destination }
 for application in applications { application.terminate() }
 let deadline = Date().addingTimeInterval(10)

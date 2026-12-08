@@ -28,7 +28,7 @@ struct ModelTests {
             if calls.append((ids, force)) == 1 { _ = gate.wait(timeout: .now() + 3) }
             return report
         }
-        let supported = ["codex", "claude", "grok", "antigravity"]
+        let supported = UsageProvider.allIDs
         precondition(model.menuEntries(at: Date()).map(\.id) == supported,
                      "Show every supported provider by default")
         model.refresh()

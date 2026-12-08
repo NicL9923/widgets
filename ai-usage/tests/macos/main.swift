@@ -27,8 +27,25 @@ let duplicate = try UsageReport.decode(Data("""
 require(duplicate.primary(at: now)?.usedPercent == 25
         && duplicate.secondaryWindows(at: now).map(\.usedPercent) == [90],
         "Keep a secondary window that shares the primary's label")
+let flaggedDuplicate = try UsageReport.decode(Data("""
+{"version":1,"providers":[{"id":"codex","displayName":"Codex","checkedAt":"","stale":false,"primaryLabel":"Session","primaryUsedPercent":90,"windows":[{"label":"Session","usedPercent":25,"isPrimary":false},{"label":"Session","usedPercent":90,"isPrimary":true}]}]}
+""".utf8)).providers[0]
+require(flaggedDuplicate.primary(at: now)?.usedPercent == 90
+        && flaggedDuplicate.secondaryWindows(at: now).map(\.usedPercent) == [25],
+        "Prefer explicit isPrimary over position when labels repeat")
+let expiredPrimary = try UsageReport.decode(Data("""
+{"version":1,"providers":[{"id":"antigravity","displayName":"Antigravity","checkedAt":"","stale":false,"primaryLabel":"Session (Gemini)","windows":[{"label":"Session (Gemini)","usedPercent":5,"windowDurationMins":300,"resetsAt":"2026-11-02T11:00:00Z","isPrimary":false},{"label":"Weekly (Gemini)","usedPercent":10,"windowDurationMins":10080,"resetsAt":"2026-11-09T12:00:00Z","isPrimary":false},{"label":"Session (Claude)","usedPercent":80,"windowDurationMins":300,"resetsAt":"2026-11-02T15:00:00Z","isPrimary":false}]}]}
+""".utf8)).providers[0]
+require(expiredPrimary.primary(at: now)?.label == "Session (Claude)",
+        "Match Python primary_window fallback by shortest duration when primary expires")
+require(provider.isStale(at: now, helperFailed: false) == false
+        && provider.isStale(at: now, helperFailed: true) == true
+        && provider.isStale(at: parseTimestamp("2026-11-10T12:00:00Z")!, helperFailed: true) == false,
+        "Report stale only when a current window remains")
 require(provider.secondaryWindows(at: now).map(\.label) == ["Weekly"], "Exclude only the primary")
-require(UsageLevel(69.9) == .normal && UsageLevel(70) == .elevated && UsageLevel(85) == .critical,
+require(UsageLevel(UsageLevel.elevatedThreshold - 0.1) == .normal
+        && UsageLevel(UsageLevel.elevatedThreshold) == .elevated
+        && UsageLevel(UsageLevel.criticalThreshold) == .critical,
         "Match the Plasma thresholds")
 let emptyPayload = """
 {"version":1,"providers":[{"id":"grok","displayName":"Grok","checkedAt":"","stale":false,"error":"No usage yet","windows":[]}]}

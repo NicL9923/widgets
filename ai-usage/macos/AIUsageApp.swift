@@ -5,10 +5,30 @@ import SwiftUI
 struct UsageProvider: Identifiable {
     let id: String
     let name: String
+    let resetsURL: URL?
+    let resetsLabel: String?
+    let resetsHelp: String?
+
+    init(id: String, name: String, resetsURL: URL? = nil,
+         resetsLabel: String? = nil, resetsHelp: String? = nil) {
+        self.id = id
+        self.name = name
+        self.resetsURL = resetsURL
+        self.resetsLabel = resetsLabel
+        self.resetsHelp = resetsHelp
+    }
 
     static let all = [
         UsageProvider(id: "codex", name: "Codex"),
-        UsageProvider(id: "claude", name: "Claude Code"),
+        UsageProvider(
+            id: "claude",
+            name: "Claude Code",
+            // Claude Code does not report banked resets; reading Claude's private endpoint
+            // would mean handling its login token (see AGENTS.md).
+            resetsURL: URL(string: "https://claude.ai/settings/usage"),
+            resetsLabel: "Check resets on claude.ai",
+            resetsHelp: "Claude Code does not report banked resets; claude.ai lists them in Settings > Usage."
+        ),
         UsageProvider(id: "grok", name: "Grok"),
         UsageProvider(id: "antigravity", name: "Antigravity"),
     ]
@@ -126,7 +146,7 @@ final class UsageModel: ObservableObject {
                 id: option.id, name: option.name, usedPercent: primary?.usedPercent,
                 nearLimit: provider?.nearLimit(at: date) == true,
                 // A failed refresh leaves the previous reading on screen; say so.
-                stale: primary != nil && (provider?.stale == true || helperError != nil),
+                stale: provider?.isStale(at: date, helperFailed: helperError != nil) == true,
                 pending: provider == nil && busy
             )
         }
@@ -155,7 +175,7 @@ struct MenuEntry: Equatable {
     var spokenSummary: String {
         guard let usedPercent else { return "\(name) " + (pending ? "loading" : "unavailable") }
         return "\(name) \(Int(usedPercent.rounded())) percent used"
-            + (nearLimit ? ", a limit is at or above 85 percent" : "")
+            + (nearLimit ? ", a limit is at or above \(Int(UsageLevel.criticalThreshold)) percent" : "")
             + (stale ? ", last reading" : "")
     }
 }

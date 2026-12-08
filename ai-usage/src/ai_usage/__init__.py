@@ -1,3 +1,3 @@
-"""Live Claude Code and Codex subscription usage for the KDE Plasma panel."""
+"""Live Claude Code, Codex, Grok, and Antigravity subscription usage."""
 
 __version__ = "0.1.0"

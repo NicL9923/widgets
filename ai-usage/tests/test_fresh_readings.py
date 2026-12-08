@@ -17,13 +17,11 @@ from pathlib import Path
 import pytest
 
 from ai_usage import cache, cli, probes
-from ai_usage.models import ProviderUsage, UsageWindow
+from ai_usage.models import ALL_WINDOWS_RESET_ERROR, ProviderUsage, UsageWindow
 from ai_usage.parsers import build_provider
 
 NOW = datetime(2026, 8, 4, 20, 0, tzinfo=UTC)
-FINISHED = (
-    "every reported window has already reset; waiting for the provider to start the new period"
-)
+FINISHED = ALL_WINDOWS_RESET_ERROR
 
 
 @pytest.fixture(autouse=True)

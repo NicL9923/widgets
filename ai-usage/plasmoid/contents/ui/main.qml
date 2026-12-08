@@ -19,17 +19,14 @@ PlasmoidItem {
     property bool busy: false
     property double clockNow: Date.now()
 
-    readonly property var enabledProviders: [
-        {id: "codex", displayName: "Codex", panelKey: "showCodexInPanel", enabled: Plasmoid.configuration.showCodex},
-        {id: "claude", displayName: "Claude Code", panelKey: "showClaudeInPanel", enabled: Plasmoid.configuration.showClaude},
-        {id: "grok", displayName: "Grok", panelKey: "showGrokInPanel", enabled: Plasmoid.configuration.showGrok},
-        {id: "antigravity", displayName: "Antigravity", panelKey: "showAntigravityInPanel", enabled: Plasmoid.configuration.showAntigravity}
-    ].filter(provider => provider.enabled)
+    readonly property var enabledProviders: UsageState.PROVIDERS.filter(
+        provider => Plasmoid.configuration[provider.enabledKey]
+    )
 
     readonly property var providers: enabledProviders
     readonly property var panelProviders: providers
         .filter(provider => Plasmoid.configuration[provider.panelKey])
-        .map(provider => root.providerUsage(provider))
+        .map(provider => root.providerUsage(provider, root.clockNow))
 
     property string helperError: ""
     property bool loaded: false
@@ -47,36 +44,35 @@ PlasmoidItem {
     readonly property string refreshCommand: helper.length > 0
         ? helper + providerFlags + " --refresh" : ""
 
-    function providerUsage(provider) {
+    function providerUsage(provider, now) {
         const reading = root.readings.find(reading => reading.id === provider.id);
         if (reading)
-            return reading;
+            return UsageState.currentProvider(
+                reading, now === undefined ? root.clockNow : now,
+                i18n("Reset time passed; awaiting refresh")
+            );
         return Object.assign({}, provider, {hasReading: false, ok: false, stale: false,
-            windows: [], bankedResets: null, primaryUsedPercent: null,
+            windows: [], bankedResets: null, primaryUsedPercent: null, maxUsedPercent: null,
             error: root.loaded ? i18n("No usage reading available") : ""});
     }
 
     function usageColor(percent) {
-        if (percent >= 85)
+        const level = UsageState.usageLevel(percent);
+        if (level === "critical")
             return Kirigami.Theme.negativeTextColor;
-        if (percent >= 70)
+        if (level === "elevated")
             return Kirigami.Theme.neutralTextColor;
         return Kirigami.Theme.highlightColor;
     }
 
     // Provider marks are bundled per id; anything unrecognized simply gets no mark.
     function providerMark(providerId) {
-        if (providerId === "codex" || providerId === "claude" || providerId === "grok" || providerId === "antigravity")
-            // Kirigami.Icon looks a file's base name up in the icon theme first, so a plain
-            // "claude.svg" draws the theme's Claude app icon (MacTahoe ships one) as a square.
-            return Qt.resolvedUrl("../icons/aiusage-mark-" + providerId + ".svg");
-        return "";
+        const path = UsageState.providerMarkPath(providerId);
+        return path !== "" ? Qt.resolvedUrl(path) : "";
     }
 
-    // Claude Code does not report banked resets, and reading Claude's private usage endpoint
-    // would mean handling its login token (see AGENTS.md), so link to the vendor's own page.
-    function resetsPage(providerId) {
-        return providerId === "claude" ? "https://claude.ai/settings/usage" : "";
+    function resetsInfo(providerId) {
+        return UsageState.resetsInfo(providerId);
     }
 
     function formatReset(iso) {
@@ -126,6 +122,7 @@ PlasmoidItem {
 
     function fail(message) {
         root.helperError = message;
+        root.clockNow = Date.now();
         root.readings = root.readings.map(function(provider) {
             return Object.assign({}, provider, {stale: provider.hasReading, error: message});
         });
@@ -235,13 +232,9 @@ PlasmoidItem {
         return root.panelProviders.map(provider => root.providerSummary(provider)).join("\n\n");
     }
 
-    Plasmoid.status: {
-        for (const provider of root.panelProviders) {
-            if (provider.hasReading && !provider.stale && provider.maxUsedPercent >= 85)
-                return PlasmaCore.Types.NeedsAttentionStatus;
-        }
-        return PlasmaCore.Types.ActiveStatus;
-    }
+    Plasmoid.status: UsageState.needsAttention(root.panelProviders)
+        ? PlasmaCore.Types.NeedsAttentionStatus
+        : PlasmaCore.Types.ActiveStatus
 
     Plasmoid.contextualActions: [
         PlasmaCore.Action {

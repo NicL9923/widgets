@@ -17,7 +17,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
-from .models import CONTRACT_VERSION, ProviderUsage
+from .models import CONTRACT_VERSION, ProviderUsage, parse_iso_datetime
 
 DEFAULT_TTL_SECONDS = 300.0
 
@@ -116,26 +116,15 @@ def save(entries: dict[str, ProviderUsage]) -> None:
 
 
 def age_seconds(usage: ProviderUsage, now: datetime) -> float:
+    checked = parse_iso_datetime(usage.checked_at)
+    if checked is None:
+        return float("inf")
     try:
-        checked = datetime.fromisoformat(usage.checked_at)
-        if checked.tzinfo is None:
-            checked = checked.astimezone()
         if now.tzinfo is None:
             now = now.astimezone()
         return (now.astimezone(UTC) - checked.astimezone(UTC)).total_seconds()
     except (TypeError, ValueError, OverflowError, OSError):
         return float("inf")
-
-
-def _without_reset_windows(usage: ProviderUsage, now: datetime) -> ProviderUsage:
-    """Drop windows whose reset time has passed.
-
-    A percentage measured before its window reset describes a period that is over. It is
-    not a stale view of the current one, so it must not be served at all. A provider left
-    with no windows reads as unavailable rather than showing last week's number.
-    """
-    current = tuple(window for window in usage.windows if not window.has_reset(now))
-    return usage if len(current) == len(usage.windows) else replace(usage, windows=current)
 
 
 def resolve(
@@ -163,7 +152,9 @@ def resolve(
             or not (0.0 <= age_seconds(stored[pid], current_now) < ttl)
             or any(window.has_reset(current_now) for window in stored[pid].windows)
         ]
-        cached = {pid: _without_reset_windows(usage, current_now) for pid, usage in stored.items()}
+        # A percentage measured before its window reset describes a period that is over.
+        # Drop finished windows before serving any cached fallback, without mutating `stored`.
+        cached = {pid: usage.without_reset_windows(current_now) for pid, usage in stored.items()}
 
         fresh = {usage.id: usage for usage in probe(needed)} if needed else {}
 
