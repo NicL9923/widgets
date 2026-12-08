@@ -34,7 +34,7 @@ PlasmoidItem {
     property string helperError: ""
     property bool loaded: false
 
-    readonly property string helper: Plasmoid.configuration.helperCommand
+    readonly property string helper: Plasmoid.configuration.helperCommand.trim()
     readonly property int pollMinutes: Math.max(1, Plasmoid.configuration.pollIntervalMinutes)
 
     readonly property bool anyProviderEnabled: enabledProviders.length > 0
@@ -42,8 +42,10 @@ PlasmoidItem {
 
     // Keep the TTL just below the poll interval so each scheduled check refreshes
     // expired readings while sharing recent results with other helper invocations.
-    readonly property string pollCommand: helper + providerFlags + " --ttl " + Math.max(30, pollMinutes * 60 - 10)
-    readonly property string refreshCommand: helper + providerFlags + " --refresh"
+    readonly property string pollCommand: helper.length > 0
+        ? helper + providerFlags + " --ttl " + Math.max(30, pollMinutes * 60 - 10) : ""
+    readonly property string refreshCommand: helper.length > 0
+        ? helper + providerFlags + " --refresh" : ""
 
     function providerUsage(provider) {
         const reading = root.readings.find(reading => reading.id === provider.id);
@@ -150,6 +152,11 @@ PlasmoidItem {
     function requestRefresh(force) {
         if (!root.ready)
             return;
+        if (root.anyProviderEnabled && root.helper.length === 0) {
+            start(root.requests.request(null, root.generation));
+            root.fail(i18n("Helper command is not configured"));
+            return;
+        }
         start(root.requests.request(root.anyProviderEnabled
             ? (force ? root.refreshCommand : root.pollCommand) : null, root.generation));
     }

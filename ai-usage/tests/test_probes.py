@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import stat
 import subprocess
@@ -10,11 +11,16 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 
-from ai_usage import probes
+import pytest
+
+from ai_usage import cli, probes
+from ai_usage.models import ProviderUsage, UsageWindow
 from ai_usage.probes import (
     _antigravity_error_message,
     _grok_error_message,
+    _purge_claude_session,
     _stdio_jsonrpc_request,
+    probe_all,
     probe_antigravity,
     probe_claude,
 )
@@ -331,3 +337,169 @@ pathlib.Path({str(descendant_pid_path)!r}).write_text(str(descendant.pid), encod
         check=False,
     ).stdout.strip()
     assert not status or status.startswith("Z")
+
+
+def test_purge_claude_session_rejects_path_traversal_and_absolute_session_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config_dir = tmp_path / "claude-config"
+    projects = config_dir / "projects"
+    real_project = projects / "-home-user-real-project"
+    real_project.mkdir(parents=True)
+    real_transcript = real_project / "keep-me.jsonl"
+    real_transcript.write_text("{}\n", encoding="utf-8")
+
+    # Simulate a brand-new real project created concurrently during the probe.
+    concurrent_project = projects / "-home-user-concurrent-project"
+    concurrent_project.mkdir()
+    concurrent_transcript = concurrent_project / "session.jsonl"
+    concurrent_transcript.write_text("{}\n", encoding="utf-8")
+
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config_dir))
+    preexisting = {real_project}
+    probe_cwd = tmp_path / "ai-usage-probe-xyz"
+
+    for hostile_id in (
+        "../-home-user-real-project/keep-me",
+        str(real_transcript.with_suffix("")),
+    ):
+        _purge_claude_session(hostile_id, probe_cwd, preexisting)
+
+    assert concurrent_project.is_dir()
+    assert concurrent_transcript.exists()
+    assert real_transcript.exists()
+
+
+def test_claude_probe_timeout_kills_descendant_holding_stdout_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude-config"))
+    descendant_pid_path = tmp_path / "claude-descendant.pid"
+    fake = fake_executable(
+        tmp_path,
+        "claude",
+        f"""import pathlib, subprocess, sys, time
+descendant = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])
+pathlib.Path({str(descendant_pid_path)!r}).write_text(str(descendant.pid), encoding='utf-8')
+time.sleep(60)
+""",
+    )
+    started = time.monotonic()
+    reading = probe_claude(executable=fake, timeout=1)
+    elapsed = time.monotonic() - started
+
+    assert reading.ok is False
+    assert reading.error == "timed out after 1s"
+    assert elapsed < 5
+    descendant_pid = int(descendant_pid_path.read_text(encoding="utf-8"))
+    status = subprocess.run(
+        ["/bin/ps", "-o", "stat=", "-p", str(descendant_pid)],
+        capture_output=True,
+        text=True,
+        check=False,
+    ).stdout.strip()
+    assert not status or status.startswith("Z")
+
+
+def test_stdio_jsonrpc_ignores_bool_id_and_null_error() -> None:
+    result, error = _stdio_jsonrpc_request(
+        command(
+            """import json
+import sys
+for line in sys.stdin:
+    request = json.loads(line)
+    if request.get('id') == 1:
+        print(json.dumps({'id': True, 'result': {'wrong': True}}), flush=True)
+        print(json.dumps({'id': 1, 'error': None, 'result': {'used': 42}}), flush=True)
+        break
+"""
+        ),
+        ({"id": 1, "method": "usage"},),
+        timeout=2,
+    )
+
+    assert error is None
+    assert result == {"used": 42}
+
+
+def test_probe_all_deduplicates_providers(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+
+    def fake_codex(*, timeout: float = 25.0) -> ProviderUsage:
+        assert timeout > 0
+        calls.append("codex")
+        return ProviderUsage(
+            id="codex",
+            display_name="Codex",
+            source="test",
+            checked_at=datetime(2026, 8, 4, 20, 0, tzinfo=UTC).isoformat(),
+            windows=(UsageWindow(label="Session", used_percent=10.0, is_primary=True),),
+        )
+
+    monkeypatch.setitem(probes.PROBES, "codex", fake_codex)
+    results = probe_all(["codex", "codex"], timeout=2)
+
+    assert calls == ["codex"]
+    assert [r.id for r in results] == ["codex"]
+
+
+def test_probe_all_reports_failure_for_hung_provider(monkeypatch: pytest.MonkeyPatch) -> None:
+    def hung_probe(**_kwargs: object) -> ProviderUsage:
+        time.sleep(10)
+        raise AssertionError("unreachable")
+
+    monkeypatch.setitem(probes.PROBES, "codex", hung_probe)
+    monkeypatch.setattr(probes, "JOIN_GRACE_SECONDS", 0.05)
+
+    started = time.monotonic()
+    results = probe_all(["codex"], timeout=0.05)
+    elapsed = time.monotonic() - started
+
+    assert elapsed < 2
+    assert len(results) == 1
+    assert results[0].id == "codex"
+    assert results[0].ok is False
+    assert results[0].error is not None
+    assert "timed out" in results[0].error.lower()
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--ttl", "nan"],
+        ["--ttl", "-1"],
+        ["--ttl", "inf"],
+        ["--timeout", "0"],
+        ["--timeout", "-5"],
+        ["--timeout", "nan"],
+        ["--timeout", "inf"],
+    ],
+)
+def test_cli_rejects_invalid_ttl_and_timeout(argv: list[str]) -> None:
+    with pytest.raises(SystemExit) as exc:
+        cli.main(argv)
+    assert exc.value.code == 2
+
+
+def test_cli_deduplicates_repeated_provider_flags(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def fake_probe_all(ids: list[str], timeout: float = 25.0) -> list[ProviderUsage]:
+        assert timeout > 0
+        return [
+            ProviderUsage(
+                id=pid,
+                display_name=pid.title(),
+                source="test",
+                checked_at=datetime(2026, 8, 4, 20, 0, tzinfo=UTC).isoformat(),
+                windows=(UsageWindow(label="Session", used_percent=12.0, is_primary=True),),
+            )
+            for pid in ids
+        ]
+
+    monkeypatch.setattr(cli, "probe_all", fake_probe_all)
+    code = cli.main(["--no-cache", "--provider", "codex", "--provider", "codex"])
+    payload = json.loads(capsys.readouterr().out)
+
+    assert code == 0
+    assert [p["id"] for p in payload["providers"]] == ["codex"]

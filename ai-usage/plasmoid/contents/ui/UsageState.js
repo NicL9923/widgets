@@ -31,14 +31,33 @@ function percent(value) {
     return typeof value === "number" && isFinite(value) && value >= 0 && value <= 100;
 }
 
+function validBankedResets(banked) {
+    if (banked === null || banked === undefined)
+        return true;
+    if (typeof banked !== "object" || Array.isArray(banked))
+        return false;
+    if (!Number.isInteger(banked.availableCount) || banked.availableCount < 0)
+        return false;
+    if (!Array.isArray(banked.credits))
+        return false;
+    return banked.credits.every(function(credit) {
+        return credit && typeof credit === "object" && typeof credit.title === "string"
+            && (credit.expiresAt === null || credit.expiresAt === undefined
+                || typeof credit.expiresAt === "string");
+    });
+}
+
 function parsePayload(stdout) {
     const payload = JSON.parse(stdout);
     if (!payload || payload.version !== 1 || !Array.isArray(payload.providers))
         throw new Error("Unsupported helper response");
-    const ids = {};
+    const ids = Object.create(null);
     return payload.providers.map(function(provider) {
-        if (!provider || typeof provider.id !== "string" || ids[provider.id]
-                || !Array.isArray(provider.windows))
+        if (!provider || typeof provider.id !== "string" || provider.id.length === 0
+                || ids[provider.id] || !Array.isArray(provider.windows)
+                || (provider.error !== null && provider.error !== undefined
+                    && typeof provider.error !== "string")
+                || !validBankedResets(provider.bankedResets))
             throw new Error("Invalid provider response");
         ids[provider.id] = true;
         provider.windows.forEach(function(window) {
@@ -52,6 +71,9 @@ function parsePayload(stdout) {
                         && window.usedPercent === provider.primaryUsedPercent;
                 })))
             throw new Error("Invalid primary reading");
+        if (!hasReading && provider.primaryUsedPercent !== null
+                && provider.primaryUsedPercent !== undefined)
+            throw new Error("Invalid primary reading");
         return Object.assign({}, provider, {
             hasReading: hasReading,
             stale: hasReading && (!!provider.stale || !!provider.error),
@@ -62,14 +84,14 @@ function parsePayload(stdout) {
 }
 
 function elapsedMinutes(iso, now) {
-    if (!iso)
+    if (typeof iso !== "string" || iso.length === 0 || typeof now !== "number" || !isFinite(now))
         return null;
     const timestamp = new Date(iso).getTime();
     return isNaN(timestamp) ? null : Math.max(0, Math.floor((now - timestamp) / 60000));
 }
 
 function resetMinutes(iso, now) {
-    if (!iso)
+    if (typeof iso !== "string" || iso.length === 0 || typeof now !== "number" || !isFinite(now))
         return null;
     const timestamp = new Date(iso).getTime();
     return isNaN(timestamp) ? null : Math.ceil((timestamp - now) / 60000);

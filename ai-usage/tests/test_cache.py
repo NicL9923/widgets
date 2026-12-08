@@ -7,6 +7,7 @@ below pin down exactly when a reading counts as current, stale, or absent.
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -350,3 +351,232 @@ def test_narrow_request_keeps_other_providers_cached() -> None:
     assert set(stored) == {"codex", "claude"}
     assert stored["claude"].windows[0].used_percent == 24
     assert stored["codex"].windows[0].used_percent == 31
+
+
+@pytest.mark.parametrize(
+    "corrupt_entry",
+    [
+        pytest.param(
+            {
+                "id": "codex",
+                "displayName": "Codex",
+                "checkedAt": NOW.isoformat(),
+                "windows": [{"label": "Session", "usedPercent": 150}],
+            },
+            id="percent-above-range",
+        ),
+        pytest.param(
+            {
+                "id": "codex",
+                "displayName": "Codex",
+                "checkedAt": NOW.isoformat(),
+                "windows": [{"label": "Session", "usedPercent": -5}],
+            },
+            id="percent-below-range",
+        ),
+        pytest.param(
+            {
+                "id": "codex",
+                "displayName": "Codex",
+                "checkedAt": NOW.isoformat(),
+                "windows": [{"label": "Session", "usedPercent": True}],
+            },
+            id="percent-is-bool",
+        ),
+        pytest.param(
+            {
+                "id": "codex",
+                "displayName": "Codex",
+                "checkedAt": NOW.isoformat(),
+                "windows": [{"label": "Session", "usedPercent": "NaN"}],
+            },
+            id="percent-is-nan-string",
+        ),
+        pytest.param(
+            {
+                "id": "codex",
+                "displayName": "Codex",
+                "checkedAt": NOW.isoformat(),
+                "windows": [{"label": "Session", "usedPercent": 10, "windowDurationMins": "five"}],
+            },
+            id="duration-not-a-number",
+        ),
+        pytest.param(
+            {
+                "id": "codex",
+                "displayName": "Codex",
+                "checkedAt": NOW.isoformat(),
+                "windows": [{"label": "Session", "usedPercent": 10, "windowDurationMins": -5}],
+            },
+            id="duration-negative",
+        ),
+        pytest.param(
+            {
+                "id": "codex",
+                "displayName": "Codex",
+                "checkedAt": NOW.isoformat(),
+                "windows": [{"label": "Session", "usedPercent": 10, "resetsAt": 12345}],
+            },
+            id="resets-at-not-a-string",
+        ),
+        pytest.param(
+            {
+                "id": "codex",
+                "displayName": "Codex",
+                "checkedAt": NOW.isoformat(),
+                "windows": [{"label": None, "usedPercent": 10}],
+            },
+            id="label-is-null",
+        ),
+        pytest.param(
+            {
+                "id": "codex",
+                "displayName": "Codex",
+                "checkedAt": NOW.isoformat(),
+                "windows": {"not": "a list"},
+            },
+            id="windows-not-a-list",
+        ),
+        pytest.param(
+            {
+                "id": "codex",
+                "displayName": "Codex",
+                "checkedAt": NOW.isoformat(),
+                "stale": True,
+                "windows": [{"label": "Session", "usedPercent": 10}],
+            },
+            id="stale-entry-without-error",
+        ),
+        pytest.param(
+            {
+                "id": "codex",
+                "displayName": "Codex",
+                "checkedAt": NOW.isoformat(),
+                "windows": [{"label": "Session", "usedPercent": 10}],
+                "bankedResets": {"availableCount": -1, "credits": []},
+            },
+            id="banked-resets-negative",
+        ),
+        pytest.param(
+            {
+                "id": "codex",
+                "displayName": "Codex",
+                "checkedAt": NOW.isoformat(),
+                "windows": [{"label": "Session", "usedPercent": 10}],
+                "bankedResets": {"availableCount": True, "credits": []},
+            },
+            id="banked-resets-bool",
+        ),
+        pytest.param(
+            {
+                "id": "codex",
+                "displayName": "Codex",
+                "checkedAt": NOW.isoformat(),
+                "windows": [{"label": "Session", "usedPercent": 10}],
+                "bankedResets": {"availableCount": 1, "credits": "bad"},
+            },
+            id="banked-resets-credits-not-a-list",
+        ),
+        pytest.param(
+            {
+                "id": "claude",
+                "displayName": "Claude",
+                "checkedAt": NOW.isoformat(),
+                "windows": [{"label": "Session", "usedPercent": 10}],
+            },
+            id="key-id-mismatch",
+        ),
+    ],
+)
+def test_corrupt_cached_entry_is_rejected_and_reprobed(corrupt_entry: dict) -> None:
+    cache.cache_dir().mkdir(parents=True, exist_ok=True)
+    cache.cache_path().write_text(
+        json.dumps({"version": 1, "providers": {"codex": corrupt_entry}}), encoding="utf-8"
+    )
+    assert cache.load() == {}
+
+    probe = Recorder(usage("codex", 42, NOW))
+    result = cache.resolve(["codex"], NOW, probe, ttl=300)
+    assert probe.calls == [["codex"]]
+    assert [r.id for r in result] == ["codex"]
+    assert result[0].windows[0].used_percent == 42
+
+
+def test_future_checked_at_triggers_refresh_instead_of_pinning_cache() -> None:
+    future = NOW + timedelta(hours=2)
+    cache.save({"codex": usage("codex", 27, future)})
+
+    probe = Recorder(usage("codex", 51, NOW))
+    result = cache.resolve(["codex"], NOW, probe, ttl=300)
+
+    assert probe.calls == [["codex"]]
+    assert result[0].windows[0].used_percent == 51
+
+
+def test_nan_ttl_fails_closed_and_probes() -> None:
+    cache.resolve(["codex"], NOW, Recorder(usage("codex", 27, NOW)), ttl=300)
+
+    later = NOW + timedelta(seconds=10)
+    probe = Recorder(usage("codex", 35, later))
+    result = cache.resolve(["codex"], later, probe, ttl=float("nan"))
+
+    assert probe.calls == [["codex"]]
+    assert result[0].windows[0].used_percent == 35
+
+
+def test_age_seconds_handles_naive_now() -> None:
+    naive_now = datetime(2026, 8, 4, 20, 5)
+    age = cache.age_seconds(usage("codex", 10, NOW), naive_now)
+    assert isinstance(age, float)
+
+
+def test_duplicate_provider_ids_are_deduplicated() -> None:
+    probe = Recorder(usage("codex", 27, NOW))
+    result = cache.resolve(["codex", "codex"], NOW, probe, ttl=300)
+
+    assert probe.calls == [["codex"]]
+    assert [r.id for r in result] == ["codex"]
+
+
+def test_resolve_samples_callable_clock_inside_lock() -> None:
+    session = UsageWindow("Session", 80, 300, (NOW + timedelta(seconds=30)).isoformat(), True)
+    cache.resolve(["codex"], NOW, Recorder(windowed("codex", NOW, session)), ttl=300)
+
+    # Simulate a clock that advances past the reset before the lock body reads it.
+    after_reset = NOW + timedelta(seconds=60)
+    probe = Recorder(usage("codex", 5, after_reset))
+    result = cache.resolve(["codex"], lambda: after_reset, probe, ttl=300)
+
+    assert probe.calls == [["codex"]]
+    assert result[0].windows[0].used_percent == 5
+
+
+def test_unwritable_cache_dir_degrades_gracefully(tmp_path, monkeypatch) -> None:
+    blocker = tmp_path / "not-a-dir"
+    blocker.write_text("file", encoding="utf-8")
+    monkeypatch.setenv("XDG_CACHE_HOME", str(blocker))
+
+    probe = Recorder(usage("codex", 27, NOW))
+    result = cache.resolve(["codex"], NOW, probe, ttl=300)
+
+    assert probe.calls == [["codex"]]
+    assert result[0].windows[0].used_percent == 27
+
+
+def test_stale_reading_is_not_ok_and_never_persisted() -> None:
+    stale = replace(usage("codex", 27, NOW), stale=True)
+    assert stale.ok is False
+    cache.save({"codex": stale})
+    assert cache.load() == {}
+
+
+def test_missing_probe_result_marks_cached_reading_stale_with_error() -> None:
+    cache.resolve(["codex"], NOW, Recorder(usage("codex", 27, NOW)), ttl=300)
+
+    later = NOW + timedelta(seconds=400)
+    result = cache.resolve(["codex"], later, Recorder(), ttl=300)
+
+    assert len(result) == 1
+    assert result[0].stale is True
+    assert result[0].ok is False
+    assert result[0].error is not None

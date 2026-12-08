@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 
 from . import cache, probes
@@ -18,6 +19,26 @@ from .probes import (
 )
 
 ALL_PROVIDERS = [CODEX_ID, CLAUDE_ID, GROK_ID, ANTIGRAVITY_ID]
+
+
+def _non_negative_finite_float(raw: str) -> float:
+    try:
+        value = float(raw)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(f"invalid float value: {raw!r}") from error
+    if not math.isfinite(value) or value < 0.0:
+        raise argparse.ArgumentTypeError("must be a finite number >= 0")
+    return value
+
+
+def _positive_finite_float(raw: str) -> float:
+    try:
+        value = float(raw)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(f"invalid float value: {raw!r}") from error
+    if not math.isfinite(value) or value <= 0.0:
+        raise argparse.ArgumentTypeError("must be a finite number > 0")
+    return value
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -36,14 +57,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--ttl",
-        type=float,
+        type=_non_negative_finite_float,
         default=cache.DEFAULT_TTL_SECONDS,
         help=f"Cache lifetime in seconds (default: {cache.DEFAULT_TTL_SECONDS:g}).",
     )
     parser.add_argument("--refresh", action="store_true", help="Ignore the cache and probe now.")
     parser.add_argument(
         "--timeout",
-        type=float,
+        type=_positive_finite_float,
         default=DEFAULT_TIMEOUT,
         help=f"Per-probe timeout in seconds (default: {DEFAULT_TIMEOUT:g}).",
     )
@@ -79,16 +100,16 @@ def render_plain(providers: list[ProviderUsage]) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    providers = args.providers or ALL_PROVIDERS
-    now = probes._now()
+    providers = list(dict.fromkeys(args.providers or ALL_PROVIDERS))
 
     def probe(ids: list[str]) -> list[ProviderUsage]:
         return probe_all(ids, timeout=args.timeout)
 
     if args.no_cache:
+        probes._now()
         results = probe(providers)
     else:
-        results = cache.resolve(providers, now, probe, ttl=args.ttl, force=args.refresh)
+        results = cache.resolve(providers, probes._now, probe, ttl=args.ttl, force=args.refresh)
 
     # `now` predates the probes and any wait on a concurrent refresh, so a window can
     # reset after it. Check every reading against the time it is actually printed.
@@ -101,10 +122,11 @@ def main(argv: list[str] | None = None) -> int:
         json.dump(
             {
                 "version": CONTRACT_VERSION,
-                "generatedAt": now.isoformat(),
+                "generatedAt": printed_at.isoformat(),
                 "providers": [provider.to_dict() for provider in results],
             },
             sys.stdout,
+            allow_nan=False,
         )
         sys.stdout.write("\n")
 

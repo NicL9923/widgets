@@ -48,6 +48,7 @@ struct UsageRing: View {
                 .stroke(UsageLevel(usedPercent ?? 0).color,
                         style: StrokeStyle(lineWidth: line, lineCap: .round))
                 .rotationEffect(.degrees(-90))
+                .opacity((usedPercent ?? 0) > 0 ? 1 : 0)
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.4), value: usedPercent)
             ProviderLogo(id: id)
                 .frame(width: size * 0.44, height: size * 0.44)

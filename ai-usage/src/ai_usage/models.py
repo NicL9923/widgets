@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 CONTRACT_VERSION = 1
@@ -28,7 +28,23 @@ def valid_percent(value: Any) -> float | None:
     number = float(value)
     if not math.isfinite(number) or number < 0.0 or number > 100.0 + PERCENT_TOLERANCE:
         return None
-    return min(100.0, number)
+    return 0.0 if number == 0.0 else min(100.0, number)
+
+
+def _require_str(value: Any, *, allow_empty: bool = False) -> str:
+    if not isinstance(value, str):
+        raise TypeError(f"expected str, got {type(value).__name__}")
+    if not allow_empty and not value.strip():
+        raise ValueError("expected non-empty string")
+    return value
+
+
+def _optional_str(value: Any) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise TypeError(f"expected str or None, got {type(value).__name__}")
+    return value
 
 
 def valid_duration_mins(value: Any) -> int | None:
@@ -62,13 +78,13 @@ class UsageWindow:
             return False
         try:
             resets = datetime.fromisoformat(self.resets_at)
-        except (TypeError, ValueError):
+            if resets.tzinfo is None:
+                resets = resets.astimezone()
+            if now.tzinfo is None:
+                now = now.astimezone()
+            return resets.astimezone(UTC) <= now.astimezone(UTC)
+        except (TypeError, ValueError, OverflowError, OSError):
             return False
-        if resets.tzinfo is None:
-            resets = resets.astimezone()
-        if now.tzinfo is None:
-            now = now.astimezone()
-        return resets <= now
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -81,12 +97,26 @@ class UsageWindow:
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> UsageWindow:
+        if not isinstance(raw, dict):
+            raise TypeError("window must be a mapping")
+        used_percent = valid_percent(raw["usedPercent"])
+        if used_percent is None:
+            raise ValueError("invalid usedPercent")
+        raw_duration = raw.get("windowDurationMins")
+        duration = None
+        if raw_duration is not None:
+            duration = valid_duration_mins(raw_duration)
+            if duration is None:
+                raise ValueError("invalid windowDurationMins")
+        raw_primary = raw.get("isPrimary", False)
+        if not isinstance(raw_primary, bool):
+            raise TypeError("isPrimary must be a bool")
         return cls(
-            label=str(raw["label"]),
-            used_percent=float(raw["usedPercent"]),
-            window_duration_mins=raw.get("windowDurationMins"),
-            resets_at=raw.get("resetsAt"),
-            is_primary=bool(raw.get("isPrimary", False)),
+            label=_require_str(raw["label"]),
+            used_percent=used_percent,
+            window_duration_mins=duration,
+            resets_at=_optional_str(raw.get("resetsAt")),
+            is_primary=raw_primary,
         )
 
 
@@ -102,7 +132,12 @@ class ResetCredit:
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> ResetCredit:
-        return cls(title=str(raw["title"]), expires_at=raw.get("expiresAt"))
+        if not isinstance(raw, dict):
+            raise TypeError("reset credit must be a mapping")
+        return cls(
+            title=_require_str(raw["title"]),
+            expires_at=_optional_str(raw.get("expiresAt")),
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,9 +155,17 @@ class BankedResets:
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> BankedResets:
+        if not isinstance(raw, dict):
+            raise TypeError("bankedResets must be a mapping")
+        count = raw["availableCount"]
+        if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+            raise ValueError("invalid availableCount")
+        raw_credits = raw.get("credits", [])
+        if not isinstance(raw_credits, list):
+            raise TypeError("credits must be a list")
         return cls(
-            available_count=int(raw["availableCount"]),
-            credits=tuple(ResetCredit.from_dict(credit) for credit in raw.get("credits", [])),
+            available_count=count,
+            credits=tuple(ResetCredit.from_dict(credit) for credit in raw_credits),
         )
 
 
@@ -141,7 +184,7 @@ class ProviderUsage:
 
     @property
     def ok(self) -> bool:
-        return self.error is None and bool(self.windows)
+        return self.error is None and not self.stale and bool(self.windows)
 
     @property
     def has_reading(self) -> bool:
@@ -196,19 +239,24 @@ class ProviderUsage:
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> ProviderUsage:
+        if not isinstance(raw, dict):
+            raise TypeError("provider usage must be a mapping")
+        raw_windows = raw.get("windows", [])
+        if not isinstance(raw_windows, list):
+            raise TypeError("windows must be a list")
+        raw_banked = raw.get("bankedResets")
+        raw_stale = raw.get("stale", False)
+        if not isinstance(raw_stale, bool):
+            raise TypeError("stale must be a bool")
         return cls(
-            id=str(raw["id"]),
-            display_name=str(raw["displayName"]),
-            source=str(raw.get("source", "")),
-            checked_at=str(raw.get("checkedAt", "")),
-            windows=tuple(UsageWindow.from_dict(w) for w in raw.get("windows", [])),
-            banked_resets=(
-                BankedResets.from_dict(raw["bankedResets"])
-                if isinstance(raw.get("bankedResets"), dict)
-                else None
-            ),
-            error=raw.get("error"),
-            stale=bool(raw.get("stale", False)),
+            id=_require_str(raw["id"]),
+            display_name=_require_str(raw["displayName"]),
+            source=_require_str(raw.get("source", ""), allow_empty=True),
+            checked_at=_require_str(raw.get("checkedAt", ""), allow_empty=True),
+            windows=tuple(UsageWindow.from_dict(w) for w in raw_windows),
+            banked_resets=BankedResets.from_dict(raw_banked) if raw_banked is not None else None,
+            error=_optional_str(raw.get("error")),
+            stale=raw_stale,
         )
 
 

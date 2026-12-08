@@ -21,6 +21,7 @@ import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -49,9 +50,112 @@ ANTIGRAVITY_NAME = "Antigravity"
 GROK_BILLING_METHOD = "_x.ai/billing"
 
 DEFAULT_TIMEOUT = 25.0
+JOIN_GRACE_SECONDS = 5.0
 
 # Claude session ids are UUIDs. Anything else is not a name we will act on.
 SESSION_ID_RE = re.compile(r"[0-9a-fA-F-]{8,64}")
+
+
+@dataclass(frozen=True, slots=True)
+class _IsolatedResult:
+    returncode: int | None
+    stdout: str
+    stderr: str
+    timed_out: bool = False
+    aborted: bool = False
+
+
+def _run_isolated_command(
+    command: list[str],
+    *,
+    cwd: Path,
+    timeout: float,
+    env: dict[str, str] | None = None,
+    abort_on_stderr: bytes | None = None,
+) -> _IsolatedResult:
+    """Run a CLI command in an isolated process group and kill the group on timeout/abort."""
+    process = subprocess.Popen(
+        command,
+        cwd=cwd,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+    )
+    stdout, stderr = process.stdout, process.stderr
+    if stdout is None or stderr is None:  # pragma: no cover - configured pipes always exist
+        with suppress(OSError):
+            os.killpg(process.pid, signal.SIGKILL)
+        with suppress(OSError, subprocess.TimeoutExpired):
+            process.wait(timeout=5)
+        raise OSError(f"{command[0]} pipes unavailable")
+
+    stdout_chunks: list[bytes] = []
+    stderr_chunks: list[bytes] = []
+    aborted = False
+    timed_out = False
+    deadline = time.monotonic() + timeout
+    selector = selectors.DefaultSelector()
+    selector.register(stdout, selectors.EVENT_READ, "stdout")
+    selector.register(stderr, selectors.EVENT_READ, "stderr")
+
+    reaped = False
+    try:
+        while selector.get_map():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                timed_out = True
+                break
+            ready = selector.select(timeout=remaining)
+            if not ready:
+                timed_out = True
+                break
+            for key, _ in ready:
+                chunk = os.read(key.fileobj.fileno(), 65536)
+                if not chunk:
+                    selector.unregister(key.fileobj)
+                    continue
+                if key.data == "stdout":
+                    stdout_chunks.append(chunk)
+                else:
+                    stderr_chunks.append(chunk)
+                    if (
+                        abort_on_stderr is not None
+                        and abort_on_stderr in b"".join(stderr_chunks).lower()
+                    ):
+                        aborted = True
+                        break
+            if aborted:
+                break
+
+        if not aborted and not timed_out:
+            try:
+                process.wait(timeout=max(0.0, deadline - time.monotonic()))
+                reaped = True
+            except subprocess.TimeoutExpired:
+                timed_out = True
+    finally:
+        selector.close()
+        if not reaped:
+            # Kill the whole process group before wait() reaps the leader, so process.pid
+            # cannot be reused and any descendant holding pipes open is terminated too.
+            with suppress(OSError):
+                os.killpg(process.pid, signal.SIGKILL)
+            with suppress(OSError, subprocess.TimeoutExpired):
+                process.wait(timeout=5)
+        with suppress(OSError, ValueError):
+            stdout.close()
+        with suppress(OSError, ValueError):
+            stderr.close()
+
+    return _IsolatedResult(
+        returncode=process.returncode if reaped else None,
+        stdout=b"".join(stdout_chunks).decode("utf-8", errors="replace"),
+        stderr=b"".join(stderr_chunks).decode("utf-8", errors="replace"),
+        timed_out=timed_out,
+        aborted=aborted,
+    )
 
 
 def _now() -> datetime:
@@ -72,7 +176,7 @@ def _project_dirs() -> set[Path]:
     if not projects.is_dir():
         return set()
     try:
-        return {entry for entry in projects.iterdir() if entry.is_dir()}
+        return {entry for entry in projects.iterdir() if not entry.is_symlink() and entry.is_dir()}
     except OSError:
         return set()
 
@@ -102,21 +206,28 @@ def _purge_claude_session(session_id: str | None, probe_cwd: Path, preexisting: 
     if not projects.is_dir():
         return
 
+    # Validate CLI-supplied session_id before touching the filesystem so path separators
+    # or traversal segments can never reach outside `candidate` into real project history.
+    valid_session_id = (
+        session_id if isinstance(session_id, str) and SESSION_ID_RE.fullmatch(session_id) else None
+    )
+
     wanted = _slug(str(probe_cwd))
     for candidate in _project_dirs() - preexisting:
         matches_cwd = _slug(candidate.name) == wanted
-        holds_session = bool(session_id) and (candidate / f"{session_id}.jsonl").exists()
+        holds_session = (
+            valid_session_id is not None and (candidate / f"{valid_session_id}.jsonl").exists()
+        )
         if matches_cwd or holds_session:
             shutil.rmtree(candidate, ignore_errors=True)
 
     # If the probe's directory already existed (a rerun inside the same tick), the
     # transcript is still in it. Match the directory by the probe's own temp-dir slug and
-    # delete the exact file — never glob the session id, which is CLI-supplied and could
-    # carry a wildcard that reaches into a real project's history.
-    if session_id and SESSION_ID_RE.fullmatch(session_id):
+    # delete the exact file.
+    if valid_session_id is not None:
         for candidate in _project_dirs():
             if _slug(candidate.name) == wanted:
-                (candidate / f"{session_id}.jsonl").unlink(missing_ok=True)
+                (candidate / f"{valid_session_id}.jsonl").unlink(missing_ok=True)
 
 
 @contextmanager
@@ -134,17 +245,15 @@ def _claude_signed_out(
     cost table instead of subscription limits, which otherwise looks like a format change.
     """
     try:
-        completed = subprocess.run(
+        completed = _run_isolated_command(
             [executable, "auth", "status"],
             cwd=workspace,
             env=environment,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
             timeout=min(timeout, 5.0),
-            check=False,
         )
-    except (subprocess.TimeoutExpired, OSError):
+    except OSError:
+        return False
+    if completed.timed_out:
         return False
     try:
         status = json.loads(completed.stdout)
@@ -181,23 +290,20 @@ def probe_claude(executable: str = "claude", timeout: float = DEFAULT_TIMEOUT) -
     with _probe_workspace() as workspace:
         preexisting = _project_dirs()
         try:
-            completed = subprocess.run(
+            completed = _run_isolated_command(
                 command,
                 cwd=workspace,
                 env=environment,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
                 timeout=timeout,
-                check=False,
             )
-        except subprocess.TimeoutExpired:
+        except OSError as error:
+            return failed(CLAUDE_ID, CLAUDE_NAME, checked_at.isoformat(), str(error))
+
+        if completed.timed_out:
             _purge_claude_session(None, workspace, preexisting)
             return failed(
                 CLAUDE_ID, CLAUDE_NAME, checked_at.isoformat(), f"timed out after {timeout:g}s"
             )
-        except OSError as error:
-            return failed(CLAUDE_ID, CLAUDE_NAME, checked_at.isoformat(), str(error))
 
         try:
             envelope = json.loads(completed.stdout)
@@ -270,9 +376,11 @@ def _stdio_jsonrpc_request(
                     message = json.loads(line)
                 except json.JSONDecodeError:
                     continue
-                if isinstance(message, dict) and message.get("id") == response_id:
-                    responses.put(("response", message))
-                    return
+                if isinstance(message, dict):
+                    msg_id = message.get("id")
+                    if not isinstance(msg_id, bool) and msg_id == response_id:
+                        responses.put(("response", message))
+                        return
         finally:
             # EOF is a result: without this signal a CLI that exits before replying
             # makes the panel wait for the full timeout on every refresh.
@@ -304,7 +412,7 @@ def _stdio_jsonrpc_request(
 
     if not isinstance(response, dict):  # pragma: no cover - reader only queues dictionaries
         return None, f"{program} returned an invalid response"
-    if "error" in response:
+    if response.get("error") is not None:
         detail = response["error"]
         text = detail.get("message") if isinstance(detail, dict) else str(detail)
         return None, str(text or f"{program} returned an error")
@@ -473,98 +581,33 @@ def _run_antigravity_usage(
     the deadline expires.
     """
     try:
-        process = subprocess.Popen(
+        completed = _run_isolated_command(
             command,
             cwd=cwd,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            start_new_session=True,
+            timeout=timeout,
+            abort_on_stderr=b"authentication required",
         )
     except OSError as error:
         return None, str(error)
 
-    stdout, stderr = process.stdout, process.stderr
-    if stdout is None or stderr is None:  # pragma: no cover - configured pipes always exist
-        with suppress(OSError):
-            os.killpg(process.pid, signal.SIGKILL)
-        with suppress(OSError, subprocess.TimeoutExpired):
-            process.wait(timeout=5)
-        return None, f"{command[0]} pipes unavailable"
-
-    stdout_chunks: list[bytes] = []
-    stderr_chunks: list[bytes] = []
-    auth_required = False
-    timed_out = False
-    deadline = time.monotonic() + timeout
-    selector = selectors.DefaultSelector()
-    selector.register(stdout, selectors.EVENT_READ, "stdout")
-    selector.register(stderr, selectors.EVENT_READ, "stderr")
-
-    reaped = False
-    try:
-        while selector.get_map():
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                timed_out = True
-                break
-            ready = selector.select(timeout=remaining)
-            if not ready:
-                timed_out = True
-                break
-            for key, _ in ready:
-                chunk = os.read(key.fileobj.fileno(), 65536)
-                if not chunk:
-                    selector.unregister(key.fileobj)
-                    continue
-                if key.data == "stdout":
-                    stdout_chunks.append(chunk)
-                else:
-                    stderr_chunks.append(chunk)
-                    if b"authentication required" in b"".join(stderr_chunks).lower():
-                        auth_required = True
-                        break
-            if auth_required:
-                break
-
-        if not auth_required and not timed_out:
-            try:
-                process.wait(timeout=max(0.0, deadline - time.monotonic()))
-                reaped = True
-            except subprocess.TimeoutExpired:
-                timed_out = True
-    finally:
-        selector.close()
-        if not reaped:
-            # Kill the whole process group before wait() reaps the leader, so process.pid
-            # cannot be reused and any descendant holding pipes open is terminated too.
-            with suppress(OSError):
-                os.killpg(process.pid, signal.SIGKILL)
-            with suppress(OSError, subprocess.TimeoutExpired):
-                process.wait(timeout=5)
-        with suppress(OSError, ValueError):
-            stdout.close()
-        with suppress(OSError, ValueError):
-            stderr.close()
-
-    if auth_required:
+    if completed.aborted:
         return None, _antigravity_error_message("Authentication required")
-    if timed_out:
+    if completed.timed_out:
         return None, f"timed out after {timeout:g}s"
 
-    raw_stdout = b"".join(stdout_chunks).decode("utf-8", errors="replace")
-    if process.returncode != 0:
+    raw_stdout = completed.stdout
+    if completed.returncode != 0:
         envelope_error = _antigravity_envelope_error(raw_stdout)
         if envelope_error is not None:
             return None, _antigravity_error_message(envelope_error)
-        raw_stderr = b"".join(stderr_chunks).decode("utf-8", errors="replace")
+        raw_stderr = completed.stderr
         if "usage of agy:" in raw_stderr.lower() or "usage of agy:" in raw_stdout.lower():
             return (
                 None,
                 'Antigravity CLI does not support "agy usage" yet. Run "agy update" in a terminal.',
             )
         detail = [line.strip() for line in raw_stderr.splitlines() if line.strip()]
-        message = detail[-1] if detail else f"exited with code {process.returncode}"
+        message = detail[-1] if detail else f"exited with code {completed.returncode}"
         return None, _antigravity_error_message(message)
 
     return raw_stdout, None
@@ -620,6 +663,7 @@ PROVIDER_NAMES = {
 
 def probe_all(provider_ids: list[str], timeout: float = DEFAULT_TIMEOUT) -> list[ProviderUsage]:
     """Probe the requested providers concurrently; one failure never blocks the others."""
+    unique_ids = [pid for pid in dict.fromkeys(provider_ids) if pid in PROBES]
     results: dict[str, ProviderUsage] = {}
     threads: list[threading.Thread] = []
 
@@ -634,13 +678,24 @@ def probe_all(provider_ids: list[str], timeout: float = DEFAULT_TIMEOUT) -> list
                 f"{type(error).__name__}: {error}",
             )
 
-    for provider_id in provider_ids:
-        if provider_id not in PROBES:
-            continue
+    for provider_id in unique_ids:
         thread = threading.Thread(target=run, args=(provider_id,), daemon=True)
         thread.start()
         threads.append(thread)
-    for thread in threads:
-        thread.join(timeout + 5)
 
-    return [results[pid] for pid in provider_ids if pid in results]
+    deadline = time.monotonic() + timeout + JOIN_GRACE_SECONDS
+    for thread in threads:
+        thread.join(max(0.0, deadline - time.monotonic()))
+
+    output: list[ProviderUsage] = []
+    for pid in unique_ids:
+        reading = results.get(pid)
+        if reading is None:
+            reading = failed(
+                pid,
+                PROVIDER_NAMES.get(pid, pid),
+                _now().isoformat(),
+                f"timed out after {timeout:g}s",
+            )
+        output.append(reading)
+    return output
