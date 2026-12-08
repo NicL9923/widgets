@@ -525,9 +525,9 @@ def test_nan_ttl_fails_closed_and_probes() -> None:
 
 
 def test_age_seconds_handles_naive_now() -> None:
-    naive_now = datetime(2026, 8, 4, 20, 5)
+    naive_now = (NOW + timedelta(seconds=300)).astimezone().replace(tzinfo=None)
     age = cache.age_seconds(usage("codex", 10, NOW), naive_now)
-    assert isinstance(age, float)
+    assert age == pytest.approx(300.0)
 
 
 def test_duplicate_provider_ids_are_deduplicated() -> None:

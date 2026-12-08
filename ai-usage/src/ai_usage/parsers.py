@@ -375,18 +375,20 @@ GROK_PERIOD_LABELS = {
 
 
 def _grok_instant(value: Any) -> datetime | None:
-    """Read one of Grok's ISO-8601 timestamps, treating epoch-zero sentinels as absent."""
+    """Read one of Grok's ISO-8601 timestamps."""
     if not isinstance(value, str) or not value.strip():
         return None
     try:
         parsed = datetime.fromisoformat(value.strip())
-        if parsed.tzinfo is None:
-            parsed = parsed.astimezone()
-        if parsed.timestamp() <= 0:
-            return None
+    except ValueError:
+        return None
+    try:
         return parsed.astimezone()
     except (ValueError, OverflowError, OSError):
-        return None
+        # Aware extreme timestamps (for example Go's 0001-01-01T00:00:00Z) can underflow
+        # datetime.MINYEAR when converted to a western local timezone; keep the aware
+        # instant as-is so downstream comparisons still see it in the past.
+        return parsed if parsed.tzinfo is not None else None
 
 
 def _grok_amount(value: Any) -> float | None:
@@ -426,7 +428,7 @@ def parse_grok_billing(response: Any) -> tuple[UsageWindow, ...]:
     duration_mins: int | None = None
     if starts_at is not None and ends_at is not None and ends_at > starts_at:
         duration_mins = valid_duration_mins((ends_at - starts_at).total_seconds() / 60)
-    resets_at = ends_at.astimezone().isoformat() if ends_at is not None else None
+    resets_at = ends_at.isoformat() if ends_at is not None else None
 
     raw_type = period.get("type")
     label = GROK_PERIOD_LABELS.get(raw_type, "Plan") if isinstance(raw_type, str) else "Plan"

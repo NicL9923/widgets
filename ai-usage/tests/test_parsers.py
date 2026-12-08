@@ -781,11 +781,10 @@ class TestGrokParsing:
         "raw_end",
         [
             pytest.param("0001-01-01T00:00:00Z", id="go-zero-utc"),
-            pytest.param("0001-01-01T00:00:00", id="go-zero-naive"),
             pytest.param("1970-01-01T00:00:00Z", id="unix-epoch-zero"),
         ],
     )
-    def test_zero_timestamps_do_not_crash_and_read_as_absent(
+    def test_aware_zero_timestamps_do_not_crash_and_stay_in_the_past(
         self, raw_end: str, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv("TZ", "America/Chicago")
@@ -793,6 +792,20 @@ class TestGrokParsing:
         try:
             response = grok_billing(creditUsagePercent=7)
             response["config"]["currentPeriod"]["end"] = raw_end
+            windows = parse_grok_billing(response)
+            assert len(windows) == 1
+            assert windows[0].used_percent == 7.0
+            assert windows[0].has_reset(datetime(2026, 8, 4, 20, 0, tzinfo=UTC)) is True
+        finally:
+            monkeypatch.undo()
+            time.tzset()
+
+    def test_naive_year_one_timestamp_does_not_crash(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("TZ", "America/Chicago")
+        time.tzset()
+        try:
+            response = grok_billing(creditUsagePercent=7)
+            response["config"]["currentPeriod"]["end"] = "0001-01-01T00:00:00"
             windows = parse_grok_billing(response)
             assert len(windows) == 1
             assert windows[0].used_percent == 7.0
