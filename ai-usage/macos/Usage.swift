@@ -63,9 +63,10 @@ struct ProviderUsage: Decodable, Identifiable {
         return current
     }
 
-    /// Matches the helper's `primary_window` rule: explicit `isPrimary`, then the helper's
-    /// selected label/percent, then shortest positive duration (most consumed first), then
-    /// most consumed overall.
+    /// Prefers an explicit `isPrimary` flag, then the helper's `primaryLabel` (matching
+    /// `primaryUsedPercent` when present), and otherwise falls back to the helper's
+    /// `primary_window` rule (shortest positive duration, most consumed first, then most
+    /// consumed overall).
     private func primaryIndex(in current: [UsageWindow]) -> Int? {
         guard !current.isEmpty else { return nil }
         if let flagged = current.firstIndex(where: { $0.isPrimary == true }) {

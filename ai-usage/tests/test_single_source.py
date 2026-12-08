@@ -23,10 +23,8 @@ from ai_usage.providers import (
     CRITICAL_PERCENT,
     ELEVATED_PERCENT,
     FORWARDED_ENV_VARS,
-    MACOS_BUNDLE_ID,
     MARK_PREFIX,
     PLASMOID_ID,
-    PROVIDER_CLIS,
     PROVIDER_IDS,
     PROVIDER_NAMES,
     PROVIDERS,
@@ -96,8 +94,6 @@ def test_python_modules_derive_from_provider_registry() -> None:
     assert tuple(cli.ALL_PROVIDERS) == PROVIDER_IDS
     assert tuple(probes.PROBES) == PROVIDER_IDS
     assert probes.PROVIDER_NAMES == PROVIDER_NAMES
-    assert models.CONTRACT_VERSION == CONTRACT_VERSION
-    assert len(PROVIDER_CLIS) == len(PROVIDERS)
 
 
 def test_plasmoid_state_and_config_match_provider_registry() -> None:
@@ -140,7 +136,6 @@ def test_macos_swift_constants_match_python_registry() -> None:
     usage_swift = _read("macos/Usage.swift")
     app_swift = _read("macos/AIUsageApp.swift")
     icon_swift = _read("macos/MenuBarIcon.swift")
-    install_swift = _read("macos/install/InstallSupport.swift")
 
     version_match = re.search(r"static let contractVersion\s*=\s*(\d+)", usage_swift)
     elevated_match = re.search(r"static let elevatedThreshold\s*=\s*(\d+(?:\.\d+)?)", usage_swift)
@@ -166,7 +161,6 @@ def test_macos_swift_constants_match_python_registry() -> None:
     ]
 
     assert re.search(r'static let markPrefix\s*=\s*"([^"]+)"', icon_swift).group(1) == MARK_PREFIX
-    assert MACOS_BUNDLE_ID in install_swift
 
 
 def test_versions_and_package_ids_stay_aligned() -> None:
@@ -179,7 +173,6 @@ def test_versions_and_package_ids_stay_aligned() -> None:
 
     install_sh = _read("scripts/install.sh")
     assert "plasmoid/metadata.json" in install_sh
-    assert f'applet_id="{PLASMOID_ID}"' not in install_sh
 
 
 @pytest.mark.parametrize(

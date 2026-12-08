@@ -1,9 +1,12 @@
 // Stop only the installation being replaced. Other copies may be running for development.
 import AppKit
 
+guard CommandLine.arguments.count >= 3 else {
+    fputs("Usage: install-support <app-path> <bundle-identifier>\n", stderr)
+    exit(2)
+}
 let destination = URL(fileURLWithPath: CommandLine.arguments[1]).standardizedFileURL
-let bundleIdentifier = CommandLine.arguments.count > 2
-    ? CommandLine.arguments[2] : "com.nicl9923.aiusage.macos"
+let bundleIdentifier = CommandLine.arguments[2]
 let applications = NSRunningApplication.runningApplications(
     withBundleIdentifier: bundleIdentifier
 ).filter { $0.bundleURL?.standardizedFileURL == destination }

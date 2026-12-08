@@ -16,6 +16,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+if sys.version_info < (3, 11):  # noqa: UP036 - this installer also runs before project setup
+    sys.exit("Python 3.11 or newer is required.")
+
 # The installer can run before project setup (no venv), so import directly from stdlib-only src/.
 _SRC_DIR = str(Path(__file__).resolve().parents[1] / "src")
 if _SRC_DIR not in sys.path:
