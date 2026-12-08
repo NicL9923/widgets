@@ -36,6 +36,7 @@ struct ProviderUsage: Decodable, Identifiable {
     let stale: Bool
     let error: String?
     let primaryLabel: String?
+    let primaryUsedPercent: Double?
     let windows: [UsageWindow]
     let bankedResets: BankedResets?
 
@@ -57,7 +58,13 @@ struct ProviderUsage: Decodable, Identifiable {
     }
 
     private func primaryIndex(in current: [UsageWindow]) -> Int? {
-        current.firstIndex { $0.label == primaryLabel } ?? (current.isEmpty ? nil : 0)
+        if let primaryUsedPercent,
+           let exact = current.firstIndex(where: {
+               $0.label == primaryLabel && $0.usedPercent == primaryUsedPercent
+           }) {
+            return exact
+        }
+        return current.firstIndex { $0.label == primaryLabel } ?? (current.isEmpty ? nil : 0)
     }
 
     /// Any current limit at the critical level, including ones other than the primary.
@@ -75,9 +82,18 @@ struct UsageReport: Decodable {
         guard report.version == 1,
               Set(report.providers.map(\.id)).count == report.providers.count,
               report.providers.allSatisfy({ provider in
-                  provider.windows.allSatisfy {
-                      $0.usedPercent.isFinite && (0...100).contains($0.usedPercent)
+                  guard !provider.id.isEmpty,
+                        provider.bankedResets.map({ $0.availableCount >= 0 }) ?? true,
+                        provider.windows.allSatisfy({
+                            $0.usedPercent.isFinite && (0...100).contains($0.usedPercent)
+                        }) else { return false }
+                  if let primaryUsed = provider.primaryUsedPercent {
+                      guard primaryUsed.isFinite, (0...100).contains(primaryUsed),
+                            provider.windows.contains(where: {
+                                $0.label == provider.primaryLabel && $0.usedPercent == primaryUsed
+                            }) else { return false }
                   }
+                  return true
               }) else { throw ReportError.invalidContract }
         return report
     }

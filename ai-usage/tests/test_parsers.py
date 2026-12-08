@@ -9,12 +9,15 @@ refuse to guess at.
 from __future__ import annotations
 
 import json
+import math
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
 
+from ai_usage.models import valid_percent
 from ai_usage.parsers import (
     build_provider,
     parse_antigravity_usage,
@@ -318,6 +321,30 @@ class TestClaudeParsing:
     def test_fails_closed(self, raw: str, checked_at: datetime) -> None:
         assert parse_claude_usage(raw, checked_at) == ()
 
+    def test_error_envelope_fails_closed(self, checked_at: datetime) -> None:
+        raw = json.dumps(
+            {
+                "type": "result",
+                "subtype": "error",
+                "is_error": True,
+                "result": claude_line("session", "3", "Aug 5, 1am"),
+            }
+        )
+        assert parse_claude_usage(raw, checked_at) == ()
+
+    def test_unrecognized_month_name_drops_timestamp(self, checked_at: datetime) -> None:
+        """Prefix matching must not accept bogus tokens like 'Augxyz' as August."""
+        windows = parse_claude_usage(
+            envelope(claude_line("session", "3", "Augxyz 5, 1am")), checked_at
+        )
+        assert [(w.used_percent, w.resets_at) for w in windows] == [(3.0, None)]
+
+    def test_whitespace_model_suffix_collapses_to_weekly(self, checked_at: datetime) -> None:
+        windows = parse_claude_usage(
+            envelope(claude_line("week (   )", "12", "Aug 11, 1am")), checked_at
+        )
+        assert [w.label for w in windows] == ["Weekly"]
+
 
 class TestCodexParsing:
     def test_parses_real_response_including_extra_buckets(self) -> None:
@@ -505,6 +532,61 @@ class TestCodexParsing:
         )
         assert len(windows) == 1
         assert windows[0].window_duration_mins is None
+
+    def test_non_string_or_blank_limit_name_falls_back_to_limit_id(self) -> None:
+        response = {
+            "rateLimits": {"limitId": "codex", "primary": {"usedPercent": 1}},
+            "rateLimitsByLimitId": {
+                "codex": {"limitId": "codex", "primary": {"usedPercent": 1}},
+                "num_bucket": {
+                    "limitId": "num_bucket",
+                    "limitName": 123,
+                    "primary": {"usedPercent": 2},
+                },
+                "blank_bucket": {
+                    "limitId": "blank_bucket",
+                    "limitName": "   ",
+                    "primary": {"usedPercent": 3},
+                },
+                "alpha": {"limitId": "alpha", "limitName": "Alpha", "primary": {"usedPercent": 4}},
+            },
+        }
+        assert [w.label for w in parse_codex_rate_limits(response)] == [
+            "Session",
+            "Session (Alpha)",
+            "Session (blank_bucket)",
+            "Session (num_bucket)",
+        ]
+
+    def test_malformed_default_rate_limits_fails_closed_even_with_bucket_map(self) -> None:
+        response = json.loads((FIXTURES / "codex_rate_limits.json").read_text(encoding="utf-8"))
+        response["rateLimits"] = "broken"
+        assert parse_codex_rate_limits(response) == ()
+
+    def test_default_bucket_omitted_from_bucket_map_is_preserved(self) -> None:
+        response = {
+            "rateLimits": {"limitId": "codex", "primary": {"usedPercent": 80}},
+            "rateLimitsByLimitId": {
+                "codex_spark": {
+                    "limitId": "codex_spark",
+                    "limitName": "Spark",
+                    "primary": {"usedPercent": 10},
+                }
+            },
+        }
+        windows = parse_codex_rate_limits(response)
+        assert [(w.label, w.used_percent, w.is_primary) for w in windows] == [
+            ("Session", 80.0, True),
+            ("Session (Spark)", 10.0, False),
+        ]
+
+    @pytest.mark.parametrize("ts", [0, -1, float("nan"), float("inf")])
+    def test_non_positive_or_non_finite_reset_timestamp_is_absent(self, ts: float) -> None:
+        windows = parse_codex_rate_limits(
+            {"rateLimits": {"limitId": "codex", "primary": {"usedPercent": 5, "resetsAt": ts}}}
+        )
+        assert len(windows) == 1
+        assert windows[0].resets_at is None
 
 
 def grok_billing(**config: object) -> dict[str, object]:
@@ -694,6 +776,43 @@ class TestGrokParsing:
     )
     def test_fails_closed(self, response: object) -> None:
         assert parse_grok_billing(response) == ()
+
+    @pytest.mark.parametrize(
+        "raw_end",
+        [
+            pytest.param("0001-01-01T00:00:00Z", id="go-zero-utc"),
+            pytest.param("1970-01-01T00:00:00Z", id="unix-epoch-zero"),
+        ],
+    )
+    def test_aware_zero_timestamps_do_not_crash_and_stay_in_the_past(
+        self, raw_end: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("TZ", "America/Chicago")
+        time.tzset()
+        try:
+            response = grok_billing(creditUsagePercent=7)
+            response["config"]["currentPeriod"]["end"] = raw_end
+            windows = parse_grok_billing(response)
+            assert len(windows) == 1
+            assert windows[0].used_percent == 7.0
+            assert windows[0].has_reset(datetime(2026, 8, 4, 20, 0, tzinfo=UTC)) is True
+        finally:
+            monkeypatch.undo()
+            time.tzset()
+
+    def test_naive_year_one_timestamp_does_not_crash(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("TZ", "America/Chicago")
+        time.tzset()
+        try:
+            response = grok_billing(creditUsagePercent=7)
+            response["config"]["currentPeriod"]["end"] = "0001-01-01T00:00:00"
+            windows = parse_grok_billing(response)
+            assert len(windows) == 1
+            assert windows[0].used_percent == 7.0
+            assert windows[0].resets_at is None
+        finally:
+            monkeypatch.undo()
+            time.tzset()
 
 
 def antigravity_envelope(groups: object, *, status: str = "SUCCESS", name: str = "usage") -> str:
@@ -890,3 +1009,45 @@ class TestAntigravityParsing:
     )
     def test_fails_closed(self, raw: str) -> None:
         assert parse_antigravity_usage(raw) == ()
+
+    def test_naive_year_one_reset_does_not_crash_and_padded_timestamp_parses(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("TZ", "America/Chicago")
+        time.tzset()
+        try:
+            raw = antigravity_envelope(
+                [
+                    {
+                        "name": "Gemini Models",
+                        "buckets": [
+                            {
+                                "window": "5h",
+                                "remaining_fraction": 0.9,
+                                "reset_time": "0001-01-01T00:00:00",
+                            },
+                            {
+                                "window": "weekly",
+                                "remaining_fraction": 0.8,
+                                "reset_time": " 2026-12-08T06:22:06Z ",
+                            },
+                        ],
+                    }
+                ]
+            )
+            windows = parse_antigravity_usage(raw)
+            assert len(windows) == 2
+            assert windows[0].resets_at is None
+            assert windows[1].resets_at is not None
+            assert datetime.fromisoformat(windows[1].resets_at) == datetime.fromisoformat(
+                "2026-12-08T06:22:06+00:00"
+            )
+        finally:
+            monkeypatch.undo()
+            time.tzset()
+
+
+def test_valid_percent_normalizes_negative_zero() -> None:
+    value = valid_percent(-0.0)
+    assert value == 0.0
+    assert math.copysign(1.0, value) > 0

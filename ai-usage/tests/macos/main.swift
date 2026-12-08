@@ -36,11 +36,21 @@ let emptyPayload = """
 let empty = try UsageReport.decode(Data(emptyPayload.utf8))
 require(empty.providers[0].primary(at: now) == nil && !empty.providers[0].nearLimit(at: now),
         "Absent never means zero")
+let duplicateWithPrimary = try UsageReport.decode(Data("""
+{"version":1,"providers":[{"id":"codex","displayName":"Codex","checkedAt":"","stale":false,"primaryLabel":"Session","primaryUsedPercent":90,"windows":[{"label":"Session","usedPercent":25},{"label":"Session","usedPercent":90}]}]}
+""".utf8)).providers[0]
+require(duplicateWithPrimary.primary(at: now)?.usedPercent == 90
+        && duplicateWithPrimary.secondaryWindows(at: now).map(\.usedPercent) == [25],
+        "Disambiguate duplicate primary labels using primaryUsedPercent")
 for bad in [
     payload.replacingOccurrences(of: "\"version\":1", with: "\"version\":2"),
     payload.replacingOccurrences(of: "\"usedPercent\":25", with: "\"usedPercent\":101"),
     payload.replacingOccurrences(of: "\"usedPercent\":25", with: "\"usedPercent\":-1"),
-    payload.replacingOccurrences(of: "\"usedPercent\":25", with: "\"usedPercent\":null")
+    payload.replacingOccurrences(of: "\"usedPercent\":25", with: "\"usedPercent\":null"),
+    payload.replacingOccurrences(of: "\"id\":\"codex\"", with: "\"id\":\"\""),
+    payload.replacingOccurrences(of: "\"availableCount\":1", with: "\"availableCount\":-1"),
+    payload.replacingOccurrences(of: "\"primaryLabel\":\"Session\"", with: "\"primaryLabel\":\"Session\",\"primaryUsedPercent\":42"),
+    emptyPayload.replacingOccurrences(of: "\"windows\":[]", with: "\"primaryUsedPercent\":10,\"windows\":[]")
 ] {
     do {
         _ = try UsageReport.decode(Data(bad.utf8))

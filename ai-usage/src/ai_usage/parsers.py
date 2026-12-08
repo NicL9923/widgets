@@ -31,20 +31,32 @@ from .models import (
     valid_percent,
 )
 
-MONTHS = (
-    "jan",
-    "feb",
-    "mar",
-    "apr",
-    "may",
-    "jun",
-    "jul",
-    "aug",
-    "sep",
-    "oct",
-    "nov",
-    "dec",
-)
+MONTH_NUMBERS = {
+    "jan": 1,
+    "january": 1,
+    "feb": 2,
+    "february": 2,
+    "mar": 3,
+    "march": 3,
+    "apr": 4,
+    "april": 4,
+    "may": 5,
+    "jun": 6,
+    "june": 6,
+    "jul": 7,
+    "july": 7,
+    "aug": 8,
+    "august": 8,
+    "sep": 9,
+    "sept": 9,
+    "september": 9,
+    "oct": 10,
+    "october": 10,
+    "nov": 11,
+    "november": 11,
+    "dec": 12,
+    "december": 12,
+}
 
 # Matches e.g. "Current session: 3% used · resets Aug 5, 1am (America/Chicago)"
 # and         "Current week (Fable): 12.5% used - resets Aug 11, 1:30pm (America/Chicago)"
@@ -94,9 +106,8 @@ def _parse_claude_reset(
     but contradicts the window, which means the output was misread and the whole reading
     fails.
     """
-    try:
-        month_index = MONTHS.index(month.lower()[:3]) + 1
-    except ValueError:
+    month_index = MONTH_NUMBERS.get(month.lower())
+    if month_index is None:
         return None
 
     try:
@@ -163,7 +174,11 @@ def parse_claude_usage(output: str, checked_at: datetime) -> tuple[UsageWindow, 
         decoded = json.loads(output)
     except (json.JSONDecodeError, TypeError):
         return ()
-    if not isinstance(decoded, dict) or not isinstance(decoded.get("result"), str):
+    if (
+        not isinstance(decoded, dict)
+        or decoded.get("is_error") is True
+        or not isinstance(decoded.get("result"), str)
+    ):
         return ()
 
     result = decoded["result"].replace("\r\n", "\n")
@@ -182,7 +197,7 @@ def parse_claude_usage(output: str, checked_at: datetime) -> tuple[UsageWindow, 
             return ()
         is_session = raw_label.lower() == "session"
         suffix_match = re.search(r"\(([^)]+)\)", raw_label)
-        suffix = suffix_match.group(1) if suffix_match else None
+        suffix = suffix_match.group(1).strip() if suffix_match else None
         duration_mins = SESSION_WINDOW_MINS if is_session else WEEKLY_WINDOW_MINS
         try:
             resets_at = _parse_claude_reset(
@@ -227,8 +242,10 @@ def _codex_window_label(bucket_name: str | None, duration_mins: int | None) -> s
 def _codex_timestamp(value: Any) -> str | None:
     if not isinstance(value, (int, float)) or isinstance(value, bool):
         return None
+    if not math.isfinite(value) or value <= 0:
+        return None
     try:
-        return datetime.fromtimestamp(value).astimezone().isoformat()
+        return datetime.fromtimestamp(value, tz=UTC).astimezone().isoformat()
     except (OverflowError, OSError, ValueError):
         return None
 
@@ -264,6 +281,8 @@ def parse_codex_rate_limits(response: Any) -> tuple[UsageWindow, ...]:
         return ()
 
     default_limits = response.get("rateLimits")
+    if default_limits is not None and not isinstance(default_limits, dict):
+        return ()
     default_id = default_limits.get("limitId") if isinstance(default_limits, dict) else None
 
     buckets: list[tuple[str | None, dict[str, Any], bool]] = []
@@ -273,14 +292,32 @@ def parse_codex_rate_limits(response: Any) -> tuple[UsageWindow, ...]:
         # every model-specific limit the map was carrying.
         return ()
     if by_id:
+        saw_default = False
         for limit_id, bucket in by_id.items():
             if not isinstance(bucket, dict):
                 return ()
             is_default = limit_id == default_id
+            saw_default |= is_default
             # The default bucket is the account-wide limit; leave it unlabeled so it
             # reads as "Weekly" rather than "Weekly (codex)".
-            name = None if is_default else (bucket.get("limitName") or limit_id)
+            raw_name = bucket.get("limitName")
+            clean_name = (
+                raw_name.strip()
+                if isinstance(raw_name, str) and raw_name.strip()
+                else str(limit_id)
+            )
+            name = None if is_default else clean_name
             buckets.append((name, bucket, is_default))
+        if (
+            not saw_default
+            and isinstance(default_limits, dict)
+            and default_id is not None
+            and (
+                default_limits.get("primary") is not None
+                or default_limits.get("secondary") is not None
+            )
+        ):
+            buckets.append((None, default_limits, True))
     elif isinstance(default_limits, dict):
         buckets.append((None, default_limits, True))
 
@@ -338,14 +375,20 @@ GROK_PERIOD_LABELS = {
 
 
 def _grok_instant(value: Any) -> datetime | None:
-    """Read one of Grok's ISO-8601 timestamps, assuming local time if it carries no zone."""
-    if not isinstance(value, str):
+    """Read one of Grok's ISO-8601 timestamps."""
+    if not isinstance(value, str) or not value.strip():
         return None
     try:
-        parsed = datetime.fromisoformat(value)
+        parsed = datetime.fromisoformat(value.strip())
     except ValueError:
         return None
-    return parsed if parsed.tzinfo is not None else parsed.astimezone()
+    try:
+        return parsed.astimezone()
+    except (ValueError, OverflowError, OSError):
+        # Aware extreme timestamps (for example Go's 0001-01-01T00:00:00Z) can underflow
+        # datetime.MINYEAR when converted to a western local timezone; keep the aware
+        # instant as-is so downstream comparisons still see it in the past.
+        return parsed if parsed.tzinfo is not None else None
 
 
 def _grok_amount(value: Any) -> float | None:
@@ -385,7 +428,7 @@ def parse_grok_billing(response: Any) -> tuple[UsageWindow, ...]:
     duration_mins: int | None = None
     if starts_at is not None and ends_at is not None and ends_at > starts_at:
         duration_mins = valid_duration_mins((ends_at - starts_at).total_seconds() / 60)
-    resets_at = ends_at.astimezone().isoformat() if ends_at is not None else None
+    resets_at = ends_at.isoformat() if ends_at is not None else None
 
     raw_type = period.get("type")
     label = GROK_PERIOD_LABELS.get(raw_type, "Plan") if isinstance(raw_type, str) else "Plan"
@@ -459,14 +502,14 @@ def _antigravity_reset(value: Any) -> str | None:
     if not isinstance(value, str) or not value.strip():
         return None
     try:
-        parsed = datetime.fromisoformat(value)
-    except ValueError:
+        parsed = datetime.fromisoformat(value.strip())
+        if parsed.tzinfo is None:
+            parsed = parsed.astimezone()
+        if parsed.timestamp() <= 0:
+            return None
+        return parsed.astimezone().isoformat()
+    except (ValueError, OverflowError, OSError):
         return None
-    if parsed.tzinfo is None:
-        parsed = parsed.astimezone()
-    if parsed.timestamp() <= 0:
-        return None
-    return parsed.astimezone().isoformat()
 
 
 def _antigravity_bucket_window(bucket: Any, group_name: str | None) -> UsageWindow | None:

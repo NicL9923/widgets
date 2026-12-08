@@ -75,6 +75,24 @@ test('malformed helper output cannot replace a last-good reading', () => {
     for (const value of [null, '12', -1, 101])
         assert.throws(() => parse([provider([{label: 'Session', usedPercent: value}])]));
     assert.throws(() => parse([{...provider(), primaryUsedPercent: 42}]));
+    assert.throws(() => parse([{...provider(), id: ''}]));
+    assert.throws(() => parse([{id: 'grok', windows: [], ok: false, primaryUsedPercent: 10}]));
+    assert.throws(() => parse([{...provider(), error: {message: 'bad'}}]));
+    for (const badBanked of [
+        'nope',
+        {availableCount: -1, credits: []},
+        {availableCount: 1.5, credits: []},
+        {availableCount: 1, credits: 'bad'},
+        {availableCount: 1, credits: [null]},
+        {availableCount: 1, credits: [{title: 123}]},
+    ])
+        assert.throws(() => parse([{...provider(), bankedResets: badBanked}]));
+});
+
+test('prototype property names do not collide with provider duplicate detection', () => {
+    const single = parse([{...provider(), id: 'toString'}]);
+    assert.equal(single[0].id, 'toString');
+    assert.throws(() => parse([{...provider(), id: 'toString'}, {...provider(), id: 'toString'}]));
 });
 
 test('relative timestamps handle invalid dates, future checks, and passed resets', () => {
@@ -84,9 +102,13 @@ test('relative timestamps handle invalid dates, future checks, and passed resets
     assert.equal(state.resetMinutes('2027-01-01T00:01:00Z', now), 2);
     assert.equal(state.resetMinutes('2026-12-31T23:59:00Z', now), 0);
     assert.equal(state.resetMinutes('2026-12-31T23:58:00Z', now), -1);
-    for (const invalid of [null, '', 'not a date']) {
+    for (const invalid of [null, '', 'not a date', 123456, true]) {
         assert.equal(state.resetMinutes(invalid, now), null);
         assert.equal(state.elapsedMinutes(invalid, now), null);
+    }
+    for (const badNow of [NaN, Infinity, '2026-12-31T23:59:00Z']) {
+        assert.equal(state.resetMinutes('2027-01-01T00:01:00Z', badNow), null);
+        assert.equal(state.elapsedMinutes('2026-12-31T23:56:00Z', badNow), null);
     }
 });
 
