@@ -9,16 +9,10 @@ import sys
 
 from . import cache, probes
 from .models import CONTRACT_VERSION, ProviderUsage, without_finished_windows
-from .probes import (
-    ANTIGRAVITY_ID,
-    CLAUDE_ID,
-    CODEX_ID,
-    DEFAULT_TIMEOUT,
-    GROK_ID,
-    probe_all,
-)
+from .probes import DEFAULT_TIMEOUT, probe_all
+from .providers import PROVIDER_IDS
 
-ALL_PROVIDERS = [CODEX_ID, CLAUDE_ID, GROK_ID, ANTIGRAVITY_ID]
+ALL_PROVIDERS = list(PROVIDER_IDS)
 
 
 def _non_negative_finite_float(raw: str) -> float:

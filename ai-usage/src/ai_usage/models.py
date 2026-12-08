@@ -7,12 +7,29 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
 
-CONTRACT_VERSION = 1
+from .providers import CONTRACT_VERSION as CONTRACT_VERSION
 
 SESSION_WINDOW_MINS = 5 * 60
 WEEKLY_WINDOW_MINS = 7 * 24 * 60
 
 PERCENT_TOLERANCE = 0.5
+
+
+def parse_iso_datetime(value: Any) -> datetime | None:
+    """Parse an ISO-8601 timestamp, assuming local time when it carries no zone."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.strip())
+    except ValueError:
+        return None
+    try:
+        return parsed.astimezone()
+    except (ValueError, OverflowError, OSError):
+        # Aware extreme timestamps (for example Go's 0001-01-01T00:00:00Z) can underflow
+        # datetime.MINYEAR when converted to a western local timezone; keep the aware
+        # instant as-is so downstream UTC comparisons still see it in the past.
+        return parsed if parsed.tzinfo is not None else None
 
 
 def valid_percent(value: Any) -> float | None:
@@ -74,12 +91,10 @@ class UsageWindow:
         already reset describes a period that is over, so no reading, fresh or cached,
         may carry it. A window with no (or an unreadable) reset time never counts as reset.
         """
-        if self.resets_at is None:
+        resets = parse_iso_datetime(self.resets_at)
+        if resets is None:
             return False
         try:
-            resets = datetime.fromisoformat(self.resets_at)
-            if resets.tzinfo is None:
-                resets = resets.astimezone()
             if now.tzinfo is None:
                 now = now.astimezone()
             return resets.astimezone(UTC) <= now.astimezone(UTC)
@@ -219,6 +234,11 @@ class ProviderUsage:
     def as_stale(self) -> ProviderUsage:
         return replace(self, stale=True)
 
+    def without_reset_windows(self, now: datetime) -> ProviderUsage:
+        """Return a copy with windows whose reset time is at or before `now` removed."""
+        current = tuple(window for window in self.windows if not window.has_reset(now))
+        return self if len(current) == len(self.windows) else replace(self, windows=current)
+
     def to_dict(self) -> dict[str, Any]:
         primary = self.primary_window
         return {
@@ -271,12 +291,10 @@ def without_finished_windows(usage: ProviderUsage, now: datetime) -> ProviderUsa
     The last guard before output: a window can reset while a probe runs or while a
     refresh waits on another one, after every earlier check passed.
     """
-    current = tuple(window for window in usage.windows if not window.has_reset(now))
-    if len(current) == len(usage.windows):
-        return usage
-    if current:
-        return replace(usage, windows=current)
-    return replace(usage, windows=(), error=usage.error or ALL_WINDOWS_RESET_ERROR)
+    pruned = usage.without_reset_windows(now)
+    if pruned is usage or pruned.windows:
+        return pruned
+    return replace(pruned, error=usage.error or ALL_WINDOWS_RESET_ERROR)
 
 
 def failed(provider_id: str, display_name: str, checked_at: str, error: str) -> ProviderUsage:

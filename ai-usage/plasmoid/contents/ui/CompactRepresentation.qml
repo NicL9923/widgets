@@ -2,13 +2,12 @@ import QtQuick
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import org.kde.plasma.components as PlasmaComponents
-import org.kde.plasma.core as PlasmaCore
 import org.kde.plasma.plasmoid
 
 MouseArea {
     id: compact
 
-    readonly property bool vertical: Plasmoid.formFactor === PlasmaCore.Types.Vertical
+    readonly property bool vertical: root.vertical
     // Keep every selected provider in the layout. A failed probe must not make the other
     // entries jump sideways, and an absent reading is never drawn as a 0% ring.
     readonly property var entries: root.panelProviders

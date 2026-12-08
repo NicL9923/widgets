@@ -84,7 +84,7 @@ PlasmaExtras.Representation {
                     id: providerCard
 
                     required property var modelData
-                    readonly property var usage: root.providerUsage(modelData)
+                    readonly property var usage: root.providerUsage(modelData, root.clockNow)
                     readonly property bool hasReading: usage.hasReading === true
 
                     Layout.fillWidth: true
@@ -274,10 +274,12 @@ PlasmaExtras.Representation {
                     }
 
                     Kirigami.UrlButton {
+                        readonly property var resetsInfo: root.resetsInfo(modelData.id)
+
                         Layout.topMargin: Kirigami.Units.smallSpacing
-                        visible: url !== ""
-                        url: root.resetsPage(modelData.id)
-                        text: i18n("Check resets on claude.ai")
+                        visible: resetsInfo !== null
+                        url: resetsInfo ? resetsInfo.url : ""
+                        text: resetsInfo ? i18n(resetsInfo.label) : ""
                         font: Kirigami.Theme.smallFont
                     }
                 }

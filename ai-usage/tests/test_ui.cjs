@@ -117,14 +117,90 @@ test('relative timestamps use instants across daylight saving changes', () => {
     assert.equal(state.resetMinutes('2026-11-01T01:30:00-06:00', now), 60);
 });
 
+test('usage levels and attention status share one threshold definition', () => {
+    assert.equal(state.usageLevel(0), 'normal');
+    assert.equal(state.usageLevel(state.ELEVATED_PERCENT - 0.1), 'normal');
+    assert.equal(state.usageLevel(state.ELEVATED_PERCENT), 'elevated');
+    assert.equal(state.usageLevel(state.CRITICAL_PERCENT - 0.1), 'elevated');
+    assert.equal(state.usageLevel(state.CRITICAL_PERCENT), 'critical');
+
+    assert.equal(state.needsAttention([{hasReading: true, stale: false, maxUsedPercent: state.CRITICAL_PERCENT}]), true);
+    assert.equal(state.needsAttention([{hasReading: true, stale: false, maxUsedPercent: state.CRITICAL_PERCENT - 0.1}]), false);
+    assert.equal(state.needsAttention([{hasReading: true, stale: true, maxUsedPercent: 95}]), false);
+    assert.equal(state.needsAttention([{hasReading: false, stale: false, maxUsedPercent: 95}]), false);
+});
+
+test('finished windows are dropped on clock tick and primary selection matches helper rules', () => {
+    const now = Date.parse('2026-11-02T12:00:00Z');
+    const reading = parse([{
+        id: 'antigravity',
+        ok: true,
+        primaryLabel: 'Session (Gemini)',
+        primaryUsedPercent: 5,
+        windows: [
+            {label: 'Session (Gemini)', usedPercent: 5, windowDurationMins: 300, resetsAt: '2026-11-02T12:00:00Z', isPrimary: false},
+            {label: 'Weekly (Gemini)', usedPercent: 10, windowDurationMins: 10080, resetsAt: '2026-11-09T12:00:00Z', isPrimary: false},
+            {label: 'Session (Claude)', usedPercent: 80, windowDurationMins: 300, resetsAt: '2026-11-02T15:00:00Z', isPrimary: false},
+        ]
+    }])[0];
+
+    const updated = state.currentProvider(reading, now, 'Reset time passed; awaiting refresh');
+    assert.equal(updated.hasReading, true);
+    assert.deepEqual(Array.from(updated.windows, w => w.label), ['Weekly (Gemini)', 'Session (Claude)']);
+    assert.equal(updated.primaryLabel, 'Session (Claude)');
+    assert.equal(updated.primaryUsedPercent, 80);
+    assert.equal(updated.maxUsedPercent, 80);
+
+    const allExpired = state.currentProvider(reading, Date.parse('2026-11-10T00:00:00Z'), 'Reset time passed; awaiting refresh');
+    assert.equal(allExpired.hasReading, false);
+    assert.equal(allExpired.ok, false);
+    assert.equal(allExpired.stale, false);
+    assert.equal(allExpired.primaryUsedPercent, null);
+    assert.equal(allExpired.maxUsedPercent, null);
+    assert.equal(allExpired.windows.length, 0);
+    assert.equal(allExpired.error, 'Reset time passed; awaiting refresh');
+    assert.equal(state.needsAttention([allExpired]), false);
+});
+
+test('expired reading preserves an existing refresh error over the generic reset message', () => {
+    const reading = parse([{
+        id: 'codex',
+        ok: false,
+        stale: true,
+        error: 'offline',
+        primaryLabel: 'Session',
+        primaryUsedPercent: 90,
+        windows: [{label: 'Session', usedPercent: 90, resetsAt: '2026-11-02T11:00:00Z', isPrimary: true}]
+    }])[0];
+
+    const updated = state.currentProvider(reading, Date.parse('2026-11-02T12:00:00Z'), 'Reset time passed; awaiting refresh');
+    assert.equal(updated.hasReading, false);
+    assert.equal(updated.error, 'offline');
+});
+
 test('provider marks use names no icon theme ships', () => {
     // Kirigami.Icon prefers a theme icon with the file's base name, so "claude.svg" rendered
     // MacTahoe's Claude app icon as a solid square.
     const dir = path.join(__dirname, '../plasmoid/contents/icons');
-    const main = fs.readFileSync(path.join(__dirname, '../plasmoid/contents/ui/main.qml'), 'utf8');
-    assert.match(main, /"\.\.\/icons\/aiusage-mark-" \+ providerId \+ "\.svg"/);
-    for (const id of ['codex', 'claude', 'grok', 'antigravity'])
-        assert.ok(fs.existsSync(path.join(dir, `aiusage-mark-${id}.svg`)), id);
-    for (const name of fs.readdirSync(dir))
-        assert.match(name, /^aiusage-mark-/);
+    assert.equal(state.providerMarkPath('unknown'), '');
+    const expectedFiles = new Set();
+    for (const provider of state.PROVIDERS) {
+        const markPath = state.providerMarkPath(provider.id);
+        assert.equal(markPath, `../icons/${state.MARK_PREFIX}${provider.id}.svg`);
+        const fileName = path.basename(markPath);
+        expectedFiles.add(fileName);
+        assert.ok(fs.existsSync(path.join(dir, fileName)), provider.id);
+    }
+    for (const name of fs.readdirSync(dir)) {
+        assert.match(name, new RegExp(`^${state.MARK_PREFIX}`));
+        assert.ok(expectedFiles.has(name), `unregistered mark file: ${name}`);
+    }
+});
+
+test('resetsInfo exposes vendor reset links only for providers that define one', () => {
+    const claude = state.resetsInfo('claude');
+    assert.equal(claude.url, 'https://claude.ai/settings/usage');
+    assert.equal(claude.label, 'Check resets on claude.ai');
+    assert.equal(state.resetsInfo('codex'), null);
+    assert.equal(state.resetsInfo('unknown'), null);
 });

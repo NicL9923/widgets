@@ -19,16 +19,16 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .models import (
-    ALL_WINDOWS_RESET_ERROR,
     SESSION_WINDOW_MINS,
     WEEKLY_WINDOW_MINS,
     BankedResets,
     ProviderUsage,
     ResetCredit,
     UsageWindow,
-    failed,
+    parse_iso_datetime,
     valid_duration_mins,
     valid_percent,
+    without_finished_windows,
 )
 
 MONTH_NUMBERS = {
@@ -374,23 +374,6 @@ GROK_PERIOD_LABELS = {
 }
 
 
-def _grok_instant(value: Any) -> datetime | None:
-    """Read one of Grok's ISO-8601 timestamps."""
-    if not isinstance(value, str) or not value.strip():
-        return None
-    try:
-        parsed = datetime.fromisoformat(value.strip())
-    except ValueError:
-        return None
-    try:
-        return parsed.astimezone()
-    except (ValueError, OverflowError, OSError):
-        # Aware extreme timestamps (for example Go's 0001-01-01T00:00:00Z) can underflow
-        # datetime.MINYEAR when converted to a western local timezone; keep the aware
-        # instant as-is so downstream comparisons still see it in the past.
-        return parsed if parsed.tzinfo is not None else None
-
-
 def _grok_amount(value: Any) -> float | None:
     """Read one of Grok's money fields, which arrive as `{"val": n}` or a bare number."""
     if isinstance(value, dict):
@@ -422,8 +405,8 @@ def parse_grok_billing(response: Any) -> tuple[UsageWindow, ...]:
 
     raw_period = config.get("currentPeriod")
     period = raw_period if isinstance(raw_period, dict) else {}
-    starts_at = _grok_instant(period.get("start") or config.get("billingPeriodStart"))
-    ends_at = _grok_instant(period.get("end") or config.get("billingPeriodEnd"))
+    starts_at = parse_iso_datetime(period.get("start") or config.get("billingPeriodStart"))
+    ends_at = parse_iso_datetime(period.get("end") or config.get("billingPeriodEnd"))
 
     duration_mins: int | None = None
     if starts_at is not None and ends_at is not None and ends_at > starts_at:
@@ -499,17 +482,15 @@ def _antigravity_reset(value: Any) -> str | None:
     window has started yet. Treat that sentinel as absent rather than a reset from 1970,
     while preserving real past timestamps so finished windows are still dropped.
     """
-    if not isinstance(value, str) or not value.strip():
+    parsed = parse_iso_datetime(value)
+    if parsed is None:
         return None
     try:
-        parsed = datetime.fromisoformat(value.strip())
-        if parsed.tzinfo is None:
-            parsed = parsed.astimezone()
         if parsed.timestamp() <= 0:
             return None
-        return parsed.astimezone().isoformat()
     except (ValueError, OverflowError, OSError):
         return None
+    return parsed.isoformat()
 
 
 def _antigravity_bucket_window(bucket: Any, group_name: str | None) -> UsageWindow | None:
@@ -617,14 +598,12 @@ def build_provider(
     That percentage describes a finished period, so it is never served as current. If
     nothing is left, the reading fails rather than showing the old period.
     """
-    current = tuple(window for window in windows if not window.has_reset(checked_at))
-    if windows and not current:
-        return failed(provider_id, display_name, checked_at.isoformat(), ALL_WINDOWS_RESET_ERROR)
-    return ProviderUsage(
+    usage = ProviderUsage(
         id=provider_id,
         display_name=display_name,
         source=source,
         checked_at=checked_at.isoformat(),
-        windows=current,
+        windows=windows,
         banked_resets=banked_resets,
     )
+    return without_finished_windows(usage, checked_at)

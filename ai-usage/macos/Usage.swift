@@ -3,7 +3,9 @@ import Foundation
 struct UsageWindow: Decodable {
     let label: String
     let usedPercent: Double
+    let windowDurationMins: Int?
     let resetsAt: String?
+    let isPrimary: Bool?
 
     func isCurrent(at date: Date) -> Bool {
         guard let resetsAt, let reset = parseTimestamp(resetsAt) else { return true }
@@ -13,10 +15,14 @@ struct UsageWindow: Decodable {
 
 /// Matches the Plasma widget: elevated from 70%, critical from 85%.
 enum UsageLevel: Equatable {
+    static let elevatedThreshold = 70.0
+    static let criticalThreshold = 85.0
+
     case normal, elevated, critical
 
     init(_ usedPercent: Double) {
-        self = usedPercent >= 85 ? .critical : usedPercent >= 70 ? .elevated : .normal
+        self = usedPercent >= Self.criticalThreshold ? .critical
+            : usedPercent >= Self.elevatedThreshold ? .elevated : .normal
     }
 }
 
@@ -57,14 +63,41 @@ struct ProviderUsage: Decodable, Identifiable {
         return current
     }
 
+    /// Prefers an explicit `isPrimary` flag, then the helper's `primaryLabel` (matching
+    /// `primaryUsedPercent` when present), and otherwise falls back to the helper's
+    /// `primary_window` rule (shortest positive duration, most consumed first, then most
+    /// consumed overall).
     private func primaryIndex(in current: [UsageWindow]) -> Int? {
-        if let primaryUsedPercent,
-           let exact = current.firstIndex(where: {
-               $0.label == primaryLabel && $0.usedPercent == primaryUsedPercent
-           }) {
-            return exact
+        guard !current.isEmpty else { return nil }
+        if let flagged = current.firstIndex(where: { $0.isPrimary == true }) {
+            return flagged
         }
-        return current.firstIndex { $0.label == primaryLabel } ?? (current.isEmpty ? nil : 0)
+        if let primaryLabel {
+            if let primaryUsedPercent,
+               let exact = current.firstIndex(where: {
+                   $0.label == primaryLabel && $0.usedPercent == primaryUsedPercent
+               }) {
+                return exact
+            }
+            if let byLabel = current.firstIndex(where: { $0.label == primaryLabel }) {
+                return byLabel
+            }
+        }
+        let timed = current.enumerated().compactMap { index, window -> (Int, Int, Double)? in
+            guard let mins = window.windowDurationMins, mins > 0 else { return nil }
+            return (index, mins, window.usedPercent)
+        }
+        if let shortest = timed.min(by: { lhs, rhs in
+            lhs.1 != rhs.1 ? lhs.1 < rhs.1 : lhs.2 > rhs.2
+        }) {
+            return shortest.0
+        }
+        return current.enumerated().max(by: { $0.element.usedPercent < $1.element.usedPercent })?.offset
+    }
+
+    /// Whether a visible reading is stale due to a provider error or a failed helper refresh.
+    func isStale(at date: Date, helperFailed: Bool) -> Bool {
+        primary(at: date) != nil && (stale || error != nil || helperFailed)
     }
 
     /// Any current limit at the critical level, including ones other than the primary.
@@ -74,12 +107,14 @@ struct ProviderUsage: Decodable, Identifiable {
 }
 
 struct UsageReport: Decodable {
+    static let contractVersion = 1
+
     let version: Int
     let providers: [ProviderUsage]
 
     static func decode(_ data: Data) throws -> UsageReport {
         let report = try JSONDecoder().decode(UsageReport.self, from: data)
-        guard report.version == 1,
+        guard report.version == Self.contractVersion,
               Set(report.providers.map(\.id)).count == report.providers.count,
               report.providers.allSatisfy({ provider in
                   guard !provider.id.isEmpty,
@@ -120,6 +155,10 @@ func parseTimestamp(_ value: String) -> Date? {
 }
 
 struct HelperConfiguration: Codable {
+    static let forwardedEnvironmentKeys = [
+        "CODEX_HOME", "CLAUDE_CONFIG_DIR", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
+    ]
+
     let python: String
     let path: String
     var environment: [String: String]? = nil
@@ -141,7 +180,7 @@ func readUsage(resources: URL, providers: [String], refresh: Bool) throws -> Usa
         + (refresh ? ["--refresh"] : [])
     var environment = ProcessInfo.processInfo.environment
     // Only saved configuration paths, never a captured shell environment or API keys.
-    for key in ["CODEX_HOME", "CLAUDE_CONFIG_DIR", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME"] {
+    for key in HelperConfiguration.forwardedEnvironmentKeys {
         if let value = config.environment?[key] { environment[key] = value }
     }
     environment["PYTHONDONTWRITEBYTECODE"] = "1"

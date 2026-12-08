@@ -11,10 +11,6 @@ extension UsageLevel {
     }
 }
 
-/// Providers whose CLI cannot report banked resets, so we point at the vendor's own page.
-/// Reading Claude's private usage endpoint would mean handling its login token (see AGENTS.md).
-private let resetsPage: [String: URL] = ["claude": URL(string: "https://claude.ai/settings/usage")!]
-
 private let resetStyle = Date.RelativeFormatStyle(presentation: .named, unitsStyle: .wide)
 
 private func percent(_ value: Double) -> String { "\(Int(value.rounded()))%" }
@@ -101,14 +97,15 @@ struct WindowRow: View {
 }
 
 struct ProviderCard: View {
-    let name: String
-    let id: String
+    let option: UsageProvider
     let provider: ProviderUsage?
     let date: Date
     let busy: Bool
     let helperFailed: Bool
     @Binding var showInMenuBar: Bool
 
+    private var name: String { option.name }
+    private var id: String { option.id }
     private var primary: UsageWindow? { provider?.primary(at: date) }
 
     private var subtitle: String {
@@ -127,7 +124,7 @@ struct ProviderCard: View {
     }
 
     var body: some View {
-        let stale = primary != nil && (provider?.stale == true || helperFailed)
+        let stale = provider?.isStale(at: date, helperFailed: helperFailed) == true
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 12) {
                 UsageRing(id: id, usedPercent: primary?.usedPercent).opacity(stale ? 0.55 : 1)
@@ -178,12 +175,12 @@ struct ProviderCard: View {
                 }
             }
 
-            if let page = resetsPage[id] {
+            if let page = option.resetsURL, let label = option.resetsLabel {
                 Link(destination: page) {
-                    Label("Check resets on claude.ai", systemImage: "arrow.up.right.square")
+                    Label(label, systemImage: "arrow.up.right.square")
                 }
                 .font(.caption)
-                .help("Claude Code does not report banked resets; claude.ai lists them in Settings > Usage.")
+                .help(option.resetsHelp ?? "")
             }
 
             if let notice {
@@ -208,8 +205,9 @@ struct ProviderCard: View {
 struct UsagePanel: View {
     @ObservedObject var model: UsageModel
 
-    private var lastChecked: Date? {
-        model.report?.providers.filter { UsageProvider.allIDs.contains($0.id) && !$0.windows.isEmpty }
+    private func lastChecked(at date: Date) -> Date? {
+        model.report?.providers
+            .filter { UsageProvider.allIDs.contains($0.id) && !$0.currentWindows(at: date).isEmpty }
             .compactMap { parseTimestamp($0.checkedAt) }.min()
     }
 
@@ -230,7 +228,7 @@ struct UsagePanel: View {
                     VStack(spacing: 8) {
                         ForEach(UsageProvider.all) { option in
                             ProviderCard(
-                                name: option.name, id: option.id,
+                                option: option,
                                 provider: model.report?.providers.first { $0.id == option.id },
                                 date: context.date, busy: model.busy,
                                 helperFailed: model.helperError != nil,
@@ -248,7 +246,7 @@ struct UsagePanel: View {
                     Label(error, systemImage: "person.badge.clock").font(.caption)
                         .foregroundStyle(.secondary).textSelection(.enabled)
                 }
-                footer
+                footer(at: context.date)
             }
             .padding(14)
             .frame(width: 340)
@@ -290,10 +288,10 @@ struct UsagePanel: View {
         }
     }
 
-    private var footer: some View {
+    private func footer(at date: Date) -> some View {
         HStack {
             Group {
-                if let checked = lastChecked {
+                if let checked = lastChecked(at: date) {
                     Text("Updated \(checked.formatted(.relative(presentation: .named)))")
                         .help(checked.formatted(date: .complete, time: .shortened))
                 } else {
