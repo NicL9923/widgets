@@ -8,7 +8,7 @@ import math
 import sys
 
 from . import cache, probes
-from .models import CONTRACT_VERSION, ProviderUsage, without_finished_windows
+from .models import CONTRACT_VERSION, ProviderUsage, parse_iso_datetime, without_finished_windows
 from .probes import DEFAULT_TIMEOUT, probe_all
 from .providers import PROVIDER_IDS
 
@@ -79,6 +79,8 @@ def render_plain(providers: list[ProviderUsage]) -> str:
         lines.append(f"{provider.display_name}{suffix}:")
         if provider.error:
             lines.append(f"  Refresh failed: {provider.error}")
+        if provider.ordinary_usage_allowed is False and provider.ok:
+            lines.append("  Included usage unavailable")
         if provider.banked_resets is not None:
             lines.append(
                 f"  {'Banked resets':<28} {provider.banked_resets.available_count} available"
@@ -86,9 +88,15 @@ def render_plain(providers: list[ProviderUsage]) -> str:
             for credit in provider.banked_resets.credits:
                 expiry = f"  expires {credit.expires_at}" if credit.expires_at else ""
                 lines.append(f"    {credit.title}{expiry}")
+        checked = parse_iso_datetime(provider.checked_at) if provider.ok else None
         for window in provider.windows:
             resets = f"  resets {window.resets_at}" if window.resets_at else ""
-            lines.append(f"  {window.label:<28} {window.used_percent:5.1f}% used{resets}")
+            pace = "  ahead of pace" if window.ahead_of_pace(checked) else ""
+            limit = window.rate_limit_reached_type if provider.ok else None
+            reason = f"  {limit.replace('_', ' ')}" if limit else ""
+            lines.append(
+                f"  {window.label:<28} {window.used_percent:5.1f}% used{resets}{pace}{reason}"
+            )
     return "\n".join(lines) if lines else "No providers available."
 
 
@@ -97,7 +105,7 @@ def main(argv: list[str] | None = None) -> int:
     providers = list(dict.fromkeys(args.providers or ALL_PROVIDERS))
 
     def probe(ids: list[str]) -> list[ProviderUsage]:
-        return probe_all(ids, timeout=args.timeout)
+        return probe_all(ids, timeout=args.timeout, background=not (args.refresh or args.no_cache))
 
     if args.no_cache:
         probes._now()

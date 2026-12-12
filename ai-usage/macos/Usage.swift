@@ -6,6 +6,19 @@ struct UsageWindow: Decodable {
     let windowDurationMins: Int?
     let resetsAt: String?
     let isPrimary: Bool?
+    let rateLimitReachedType: String?
+    let aheadOfPace: Bool?
+
+    var warning: String? {
+        switch rateLimitReachedType {
+        case "workspace_owner_credits_depleted": return "Workspace credits depleted"
+        case "workspace_member_credits_depleted": return "Member credits depleted"
+        case "workspace_owner_usage_limit_reached": return "Workspace usage limit reached"
+        case "workspace_member_usage_limit_reached": return "Member usage limit reached"
+        case "rate_limit_reached": return "Usage limit reached"
+        default: return aheadOfPace == true ? "Ahead of pace" : nil
+        }
+    }
 
     func isCurrent(at date: Date) -> Bool {
         guard let resetsAt, let reset = parseTimestamp(resetsAt) else { return true }
@@ -45,6 +58,7 @@ struct ProviderUsage: Decodable, Identifiable {
     let primaryUsedPercent: Double?
     let windows: [UsageWindow]
     let bankedResets: BankedResets?
+    let ordinaryUsageAllowed: Bool?
 
     func currentWindows(at date: Date) -> [UsageWindow] {
         windows.filter { $0.isCurrent(at: date) }
@@ -63,8 +77,8 @@ struct ProviderUsage: Decodable, Identifiable {
         return current
     }
 
-    /// Prefers an explicit `isPrimary` flag, then the helper's `primaryLabel` (matching
-    /// `primaryUsedPercent` when present), and otherwise falls back to the helper's
+    /// Prefers an explicit `isPrimary` flag, then the helper's label and percentage,
+    /// and otherwise falls back to the helper's
     /// `primary_window` rule (shortest positive duration, most consumed first, then most
     /// consumed overall).
     private func primaryIndex(in current: [UsageWindow]) -> Int? {
@@ -100,6 +114,10 @@ struct ProviderUsage: Decodable, Identifiable {
         primary(at: date) != nil && (stale || error != nil || helperFailed)
     }
 
+    func includedUsageBlocked(at date: Date) -> Bool {
+        ordinaryUsageAllowed == false && !stale && error == nil && primary(at: date) != nil
+    }
+
     /// Any current limit at the critical level, including ones other than the primary.
     func nearLimit(at date: Date) -> Bool {
         currentWindows(at: date).contains { UsageLevel($0.usedPercent) == .critical }
@@ -121,14 +139,14 @@ struct UsageReport: Decodable {
                         provider.bankedResets.map({ $0.availableCount >= 0 }) ?? true,
                         provider.windows.allSatisfy({
                             $0.usedPercent.isFinite && (0...100).contains($0.usedPercent)
+                                && ($0.windowDurationMins ?? 0) >= 0
                         }) else { return false }
-                  if let primaryUsed = provider.primaryUsedPercent {
-                      guard primaryUsed.isFinite, (0...100).contains(primaryUsed),
-                            provider.windows.contains(where: {
-                                $0.label == provider.primaryLabel && $0.usedPercent == primaryUsed
-                            }) else { return false }
+                  if provider.windows.isEmpty {
+                      return provider.primaryLabel == nil && provider.primaryUsedPercent == nil
                   }
-                  return true
+                  return provider.windows.contains {
+                      $0.label == provider.primaryLabel && $0.usedPercent == provider.primaryUsedPercent
+                  }
               }) else { throw ReportError.invalidContract }
         return report
     }

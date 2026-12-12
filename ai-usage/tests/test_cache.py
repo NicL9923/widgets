@@ -580,3 +580,72 @@ def test_missing_probe_result_marks_cached_reading_stale_with_error() -> None:
     assert result[0].stale is True
     assert result[0].ok is False
     assert result[0].error is not None
+
+
+def test_failed_forced_refresh_stays_due_until_success() -> None:
+    cache.save({"codex": usage("codex", 40, NOW), "claude": usage("claude", 30, NOW)})
+    offline = Recorder(failed("codex", "Codex", NOW.isoformat(), "private failure"))
+    assert cache.resolve(["codex"], NOW, offline, force=True)[0].stale
+    assert "private failure" not in cache.cache_path().read_text()
+    cache.resolve(["claude"], NOW, Recorder(usage("claude", 31, NOW)), force=True)
+    again = cache.resolve(["codex"], NOW, offline)[0]
+    assert again.stale and again.error == "private failure"
+    assert again.checked_at == NOW.isoformat()
+    latest = usage("codex", 42, NOW + timedelta(seconds=5))
+    assert cache.resolve(["codex"], NOW, Recorder(latest)) == [latest]
+    skipped = Recorder()
+    assert cache.resolve(["codex"], NOW + timedelta(seconds=6), skipped) == [latest]
+    assert not skipped.calls
+
+
+def test_cache_preserves_codex_restrictions() -> None:
+    week = UsageWindow("Weekly", 40, rate_limit_reached_type="workspace_member_usage_limit_reached")
+    current = replace(windowed("codex", NOW, week), ordinary_usage_allowed=False)
+    cache.save({"codex": current})
+    assert cache.load()["codex"] == current
+    report = current.to_dict()
+    assert report["ordinaryUsageAllowed"] is False
+    assert report["windows"][0]["rateLimitReachedType"] == week.rate_limit_reached_type
+
+
+@pytest.mark.parametrize(
+    ("used", "minutes_left", "expected"),
+    [
+        (65, 150, True),
+        (64.99, 150, False),
+        (100, 1, False),
+        (0, 300, False),
+        (85, 301, None),
+        (85, 0, None),
+        (85, None, None),
+    ],
+)
+def test_pacing_requires_a_live_window_and_a_fifteen_point_lead(used, minutes_left, expected):
+    reset = (
+        (NOW + timedelta(minutes=minutes_left)).isoformat() if minutes_left is not None else None
+    )
+    reading = windowed("claude", NOW, UsageWindow("Session", used, 300, reset))
+    assert reading.to_dict()["windows"][0].get("aheadOfPace") is expected
+    assert "aheadOfPace" not in reading.as_stale().to_dict()["windows"][0]
+
+
+def test_pace_uses_elapsed_time_across_daylight_saving_change():
+    checked = datetime.fromisoformat("2026-11-01T00:30:00-04:00")
+    reset = "2026-11-01T02:00:00-05:00"
+    reading = windowed("claude", checked, UsageWindow("Session", 68, 300, reset))
+    assert reading.to_dict()["windows"][0]["aheadOfPace"] is True
+
+
+def test_plain_output_distinguishes_blocked_access_from_pacing() -> None:
+    reset = (NOW + timedelta(minutes=240)).isoformat()
+    active = UsageWindow("Session", 60, 300, reset, rate_limit_reached_type="rate_limit_reached")
+    current = replace(windowed("codex", NOW, active), ordinary_usage_allowed=False)
+    output = render_plain([current])
+    assert "Included usage unavailable" in output
+    assert "rate limit reached" in output
+    assert "ahead of pace" in output
+    stale_output = render_plain([current.as_stale()])
+    assert "60.0% used" in stale_output
+    assert "ahead of pace" not in stale_output
+    assert "Included usage unavailable" not in stale_output
+    assert "rate limit reached" not in stale_output

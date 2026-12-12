@@ -74,6 +74,7 @@ struct UsageBar: View {
 /// One secondary limit, e.g. the weekly window under a session primary.
 struct WindowRow: View {
     let window: UsageWindow
+    let stale: Bool
 
     var body: some View {
         let level = UsageLevel(window.usedPercent)
@@ -86,11 +87,18 @@ struct WindowRow: View {
             .font(.callout)
             .foregroundStyle(level == .critical ? Color.red : .primary)
             UsageBar(usedPercent: window.usedPercent)
-            if let reset = window.resetsAt.flatMap(parseTimestamp) {
-                Text("Resets \(reset.formatted(resetStyle))")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .help(reset.formatted(date: .complete, time: .shortened))
+            HStack {
+                if let reset = window.resetsAt.flatMap(parseTimestamp) {
+                    Text("Resets \(reset.formatted(resetStyle))")
+                        .foregroundStyle(.secondary)
+                        .help(reset.formatted(date: .complete, time: .shortened))
+                }
+                if !stale, let warning = window.warning {
+                    Spacer(minLength: 4)
+                    Text(warning).foregroundStyle(.orange)
+                }
             }
+            .font(.caption)
         }
         .accessibilityElement(children: .combine)
     }
@@ -148,16 +156,30 @@ struct ProviderCard: View {
             }
             .accessibilityElement(children: .combine)
 
-            Toggle("Show in menu bar", isOn: $showInMenuBar)
-                .toggleStyle(.switch)
-                .controlSize(.small)
-                .font(.caption)
-                .accessibilityLabel("Show in menu bar for \(name)")
-                .frame(maxWidth: .infinity, alignment: .trailing)
+            HStack {
+                if !stale, !helperFailed {
+                    VStack(alignment: .leading, spacing: 2) {
+                        if provider?.includedUsageBlocked(at: date) == true {
+                            Text("Included usage unavailable")
+                        }
+                        if let warning = primary?.warning {
+                            Text(warning)
+                        }
+                    }
+                    .foregroundStyle(.orange)
+                }
+                Spacer(minLength: 4)
+                Toggle("Show in menu bar", isOn: $showInMenuBar)
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .fixedSize()
+                    .accessibilityLabel("Show in menu bar for \(name)")
+            }
+            .font(.caption)
 
             let others = provider?.secondaryWindows(at: date) ?? []
             ForEach(Array(others.enumerated()), id: \.offset) { _, window in
-                WindowRow(window: window)
+                WindowRow(window: window, stale: stale)
             }
 
             if let resets = provider?.bankedResets {
@@ -246,6 +268,10 @@ struct UsagePanel: View {
                     Label(error, systemImage: "person.badge.clock").font(.caption)
                         .foregroundStyle(.secondary).textSelection(.enabled)
                 }
+                if let error = model.alertError {
+                    Label(error, systemImage: "bell.slash").font(.caption)
+                        .foregroundStyle(.secondary).textSelection(.enabled)
+                }
                 footer(at: context.date)
             }
             .padding(14)
@@ -274,6 +300,10 @@ struct UsagePanel: View {
             .accessibilityLabel(model.busy ? "Refreshing usage" : "Refresh now")
 
             Menu {
+                Toggle("Notify about high or fast usage", isOn: Binding(
+                    get: { model.alertsEnabled }, set: { model.setAlerts($0) }
+                ))
+                .disabled(model.requestingAlerts)
                 Toggle("Launch at login", isOn: Binding(
                     get: { model.launchAtLogin }, set: { model.setLogin($0) }
                 ))

@@ -220,3 +220,16 @@ def test_reading_emptied_at_print_time_is_unavailable_with_the_reason(
     assert code == 1
     assert provider["hasReading"] is False
     assert provider["error"] == FINISHED
+
+
+@pytest.mark.parametrize("duration", [1.5, 1e308, 2**63, pytest.param(10**350, id="huge-int")])
+def test_invalid_duration_never_crashes_or_invents_pace(tmp_path, monkeypatch, capsys, duration):
+    limits = codex_response(NOW + timedelta(minutes=1), NOW + timedelta(days=1))
+    limits["rateLimits"]["primary"]["windowDurationMins"] = duration
+    fake_codex(tmp_path, limits)
+    code, provider = run_cli(monkeypatch, capsys, tmp_path)
+    assert code == 0
+    session = provider["windows"][0]
+    assert session["usedPercent"] == 60
+    assert session["windowDurationMins"] is None
+    assert "aheadOfPace" not in session

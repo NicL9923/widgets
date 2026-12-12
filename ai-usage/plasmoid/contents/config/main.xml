@@ -8,6 +8,12 @@
     <entry name="pollIntervalMinutes" type="Int">
       <default>5</default>
     </entry>
+    <entry name="notifyOnUsage" type="Bool">
+      <default>false</default>
+    </entry>
+    <entry name="usageAlertHistory" type="String">
+      <default>{}</default>
+    </entry>
     <entry name="showCodex" type="Bool">
       <default>true</default>
     </entry>

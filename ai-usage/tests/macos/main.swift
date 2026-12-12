@@ -6,7 +6,7 @@ func require(_ condition: @autoclosure () -> Bool, _ message: String) {
 
 let now = parseTimestamp("2026-11-02T12:00:00Z")!
 let payload = """
-{"version":1,"providers":[{"id":"codex","displayName":"Codex","checkedAt":"2026-11-02T11:59:00.123456+00:00","stale":false,"primaryLabel":"Session","windows":[{"label":"Session","usedPercent":25,"resetsAt":"2026-11-02T13:00:00Z"},{"label":"Weekly","usedPercent":90,"resetsAt":"2026-11-09T12:00:00Z"}],"bankedResets":{"availableCount":1,"credits":[{"title":"Weekly reset","expiresAt":null}]}}]}
+{"version":1,"providers":[{"id":"codex","displayName":"Codex","checkedAt":"2026-11-02T11:59:00.123456+00:00","stale":false,"primaryLabel":"Session","primaryUsedPercent":25,"windows":[{"label":"Session","usedPercent":25,"resetsAt":"2026-11-02T13:00:00Z"},{"label":"Weekly","usedPercent":90,"resetsAt":"2026-11-09T12:00:00Z"}],"bankedResets":{"availableCount":1,"credits":[{"title":"Weekly reset","expiresAt":null}]}}]}
 """
 require(parseTimestamp("not a timestamp") == nil, "Reject invalid timestamps")
 let report = try UsageReport.decode(Data(payload.utf8))
@@ -22,7 +22,7 @@ require(provider.primary(at: parseTimestamp("2026-11-02T13:00:00Z")!)?.usedPerce
 require(provider.primary(at: parseTimestamp("2026-11-10T12:00:00Z")!) == nil,
         "Never display a previous period's usage")
 let duplicate = try UsageReport.decode(Data("""
-{"version":1,"providers":[{"id":"codex","displayName":"Codex","checkedAt":"","stale":false,"primaryLabel":"Session","windows":[{"label":"Session","usedPercent":25},{"label":"Session","usedPercent":90}]}]}
+{"version":1,"providers":[{"id":"codex","displayName":"Codex","checkedAt":"","stale":false,"primaryLabel":"Session","primaryUsedPercent":25,"windows":[{"label":"Session","usedPercent":25},{"label":"Session","usedPercent":90}]}]}
 """.utf8)).providers[0]
 require(duplicate.primary(at: now)?.usedPercent == 25
         && duplicate.secondaryWindows(at: now).map(\.usedPercent) == [90],
@@ -34,7 +34,7 @@ require(flaggedDuplicate.primary(at: now)?.usedPercent == 90
         && flaggedDuplicate.secondaryWindows(at: now).map(\.usedPercent) == [25],
         "Prefer explicit isPrimary over position when labels repeat")
 let expiredPrimary = try UsageReport.decode(Data("""
-{"version":1,"providers":[{"id":"antigravity","displayName":"Antigravity","checkedAt":"","stale":false,"primaryLabel":"Session (Gemini)","windows":[{"label":"Session (Gemini)","usedPercent":5,"windowDurationMins":300,"resetsAt":"2026-11-02T11:00:00Z","isPrimary":false},{"label":"Weekly (Gemini)","usedPercent":10,"windowDurationMins":10080,"resetsAt":"2026-11-09T12:00:00Z","isPrimary":false},{"label":"Session (Claude)","usedPercent":80,"windowDurationMins":300,"resetsAt":"2026-11-02T15:00:00Z","isPrimary":false}]}]}
+{"version":1,"providers":[{"id":"antigravity","displayName":"Antigravity","checkedAt":"","stale":false,"primaryLabel":"Session (Gemini)","primaryUsedPercent":5,"windows":[{"label":"Session (Gemini)","usedPercent":5,"windowDurationMins":300,"resetsAt":"2026-11-02T11:00:00Z","isPrimary":false},{"label":"Weekly (Gemini)","usedPercent":10,"windowDurationMins":10080,"resetsAt":"2026-11-09T12:00:00Z","isPrimary":false},{"label":"Session (Claude)","usedPercent":80,"windowDurationMins":300,"resetsAt":"2026-11-02T15:00:00Z","isPrimary":false}]}]}
 """.utf8)).providers[0]
 require(expiredPrimary.primary(at: now)?.label == "Session (Claude)",
         "Match Python primary_window fallback by shortest duration when primary expires")
@@ -66,15 +66,25 @@ for bad in [
     payload.replacingOccurrences(of: "\"usedPercent\":25", with: "\"usedPercent\":null"),
     payload.replacingOccurrences(of: "\"id\":\"codex\"", with: "\"id\":\"\""),
     payload.replacingOccurrences(of: "\"availableCount\":1", with: "\"availableCount\":-1"),
-    payload.replacingOccurrences(of: "\"primaryLabel\":\"Session\"", with: "\"primaryLabel\":\"Session\",\"primaryUsedPercent\":42"),
+    payload.replacingOccurrences(of: "\"primaryUsedPercent\":25", with: "\"primaryUsedPercent\":42"),
+    payload.replacingOccurrences(of: "\"primaryUsedPercent\":25,", with: ""),
+    emptyPayload.replacingOccurrences(of: "\"windows\":[]", with: "\"primaryLabel\":\"Session\",\"windows\":[]"),
     emptyPayload.replacingOccurrences(of: "\"windows\":[]", with: "\"primaryUsedPercent\":10,\"windows\":[]")
 ] {
     do {
         _ = try UsageReport.decode(Data(bad.utf8))
-        fatalError("Accepted an invalid contract")
+        fatalError("Accepted an invalid contract: \(bad)")
     } catch {}
 }
-print("macOS contract tests passed")
+let casesURL = URL(fileURLWithPath: CommandLine.arguments[1])
+let cases = try JSONSerialization.jsonObject(with: Data(contentsOf: casesURL)) as! [[String: Any]]
+require(!cases.isEmpty, "Shared contract cases are missing")
+for sample in cases {
+    let input = try JSONSerialization.data(withJSONObject: sample["report"]!)
+    let accepted = (try? UsageReport.decode(input)) != nil
+    require(accepted == sample["valid"] as! Bool, "Shared contract case failed: \(sample["name"]!)")
+}
+print("macOS contract tests passed, including \(cases.count) shared cases")
 
 // Exercise the actual Process bridge, including a valid unavailable report (exit 1)
 // and the environment used when launched from Finder with no terminal PATH.

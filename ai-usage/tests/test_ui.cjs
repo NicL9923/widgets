@@ -8,7 +8,10 @@ const state = vm.createContext({});
 vm.runInContext(fs.readFileSync(require('node:path').join(__dirname, '../plasmoid/contents/ui/UsageState.js'), 'utf8'), state);
 
 function provider(windows = [{label: 'Session', usedPercent: 12}]) {
-    return {id: 'codex', windows, ok: true, primaryLabel: 'Session', primaryUsedPercent: 12};
+    return {
+        id: 'codex', displayName: 'Codex', checkedAt: '2026-11-02T12:00:00Z', stale: false,
+        windows, ok: windows.length > 0, primaryLabel: windows[0]?.label, primaryUsedPercent: windows[0]?.usedPercent
+    };
 }
 function parse(providers) {
     return state.parsePayload(JSON.stringify({version: 1, providers}));
@@ -53,7 +56,7 @@ test('serialized failed refresh keeps the last reading usable and stale', () => 
 });
 
 test('an unavailable provider has no fabricated percentage', () => {
-    const reading = parse([{id: 'grok', windows: [], ok: false, error: 'No usage yet'}])[0];
+    const reading = parse([{...provider([]), id: 'grok', error: 'No usage yet'}])[0];
     assert.equal(reading.hasReading, false);
     assert.equal(reading.maxUsedPercent, null);
 });
@@ -76,7 +79,7 @@ test('malformed helper output cannot replace a last-good reading', () => {
         assert.throws(() => parse([provider([{label: 'Session', usedPercent: value}])]));
     assert.throws(() => parse([{...provider(), primaryUsedPercent: 42}]));
     assert.throws(() => parse([{...provider(), id: ''}]));
-    assert.throws(() => parse([{id: 'grok', windows: [], ok: false, primaryUsedPercent: 10}]));
+    assert.throws(() => parse([{...provider([]), id: 'grok', primaryUsedPercent: 10}]));
     assert.throws(() => parse([{...provider(), error: {message: 'bad'}}]));
     for (const badBanked of [
         'nope',
@@ -133,8 +136,7 @@ test('usage levels and attention status share one threshold definition', () => {
 test('finished windows are dropped on clock tick and primary selection matches helper rules', () => {
     const now = Date.parse('2026-11-02T12:00:00Z');
     const reading = parse([{
-        id: 'antigravity',
-        ok: true,
+        ...provider(), id: 'antigravity',
         primaryLabel: 'Session (Gemini)',
         primaryUsedPercent: 5,
         windows: [
@@ -164,8 +166,7 @@ test('finished windows are dropped on clock tick and primary selection matches h
 
 test('expired reading preserves an existing refresh error over the generic reset message', () => {
     const reading = parse([{
-        id: 'codex',
-        ok: false,
+        ...provider(), ok: false,
         stale: true,
         error: 'offline',
         primaryLabel: 'Session',
@@ -203,4 +204,103 @@ test('resetsInfo exposes vendor reset links only for providers that define one',
     assert.equal(claude.label, 'Check resets on claude.ai');
     assert.equal(state.resetsInfo('codex'), null);
     assert.equal(state.resetsInfo('unknown'), null);
+});
+
+test('shared report fixtures have the same acceptance rules on Plasma and macOS', () => {
+    const cases = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures/contract_cases.json'), 'utf8'));
+    for (const {name, valid, report} of cases) {
+        const decode = () => state.parsePayload(JSON.stringify(report));
+        if (valid)
+            assert.doesNotThrow(decode, name);
+        else
+            assert.throws(decode, /Invalid|Unsupported/, name);
+    }
+});
+
+test('malformed provider and window metadata fail closed', () => {
+    for (const field of ['displayName', 'checkedAt', 'stale']) {
+        for (const value of [undefined, null, 1])
+            assert.throws(() => parse([{...provider(), [field]: value}]), /Invalid provider/);
+    }
+    assert.throws(() => parse([{...provider(), ordinaryUsageAllowed: 'no'}]), /Invalid provider/);
+    assert.throws(() => parse([{...provider([]), primaryLabel: 'Weekly'}]), /Invalid primary/);
+    for (const fields of [{isPrimary: 1}, {aheadOfPace: 'true'}, {rateLimitReachedType: false},
+        {windowDurationMins: 1.5}, {windowDurationMins: -1}, {resetsAt: 10}]) {
+        assert.throws(() => parse([provider([{label: 'Weekly', usedPercent: 10, ...fields}])]),
+            /Invalid usage window/);
+    }
+});
+
+test('unknown access is distinct from denied access or an explicit limit', () => {
+    const raw = provider([{label: 'Weekly', usedPercent: 20, rateLimitReachedType: null, aheadOfPace: null}]);
+    const [unknown] = parse([{...raw, ordinaryUsageAllowed: null}]);
+    assert.equal(state.needsAttention([unknown]), false);
+    const [denied] = parse([{...raw, ordinaryUsageAllowed: false}]);
+    assert.equal(state.needsAttention([denied]), true);
+    assert.equal(denied.primaryUsedPercent, 20);
+    const [reached] = parse([provider([{...raw.windows[0], rateLimitReachedType: 'rate_limit_reached'}])]);
+    assert.equal(state.needsAttention([reached]), true);
+    assert.equal(state.needsAttention([{...reached, stale: true}]), false);
+});
+
+test('alerts group eligible windows and remember the same reset across polls, time zones and outages', () => {
+    const now = Date.parse('2026-11-02T12:00:00Z');
+    const weekly = {label: 'Weekly', usedPercent: 85, resetsAt: '2026-11-09T12:00:00Z'};
+    const session = {label: 'Session', usedPercent: 42, aheadOfPace: true, resetsAt: '2026-11-02T15:00:00Z'};
+    const readings = parse([provider([weekly, session])]);
+    const first = state.usageAlerts(readings, now, '');
+    assert.deepEqual(Array.from(first.alerts, alert => alert.window.label), ['Weekly', 'Session']);
+    assert.equal(first.alerts[0].provider.displayName, 'Codex');
+    const outage = state.usageAlerts([], now, first.history);
+    const again = parse([provider([{...weekly, resetsAt: '2026-11-09T07:00:00-05:00'}, {...session, usedPercent: 100}])]);
+    assert.equal(state.usageAlerts(again, now, outage.history).alerts.length, 0);
+    const next = parse([provider([weekly, {...session, resetsAt: '2026-11-02T20:00:00Z'}])]);
+    const renewed = state.usageAlerts(next, Date.parse(session.resetsAt), first.history);
+    assert.deepEqual(Array.from(renewed.alerts, alert => alert.window.label), ['Session']);
+    assert.equal(state.usageAlerts([], Date.parse(weekly.resetsAt), renewed.history).history, '{}');
+});
+
+test('alerts require fresh provider readings, a future reset and either critical usage or fast consumption', () => {
+    const now = Date.parse('2026-11-02T12:00:00Z');
+    const future = {label: 'Session', usedPercent: 90, resetsAt: '2026-11-02T12:01:00Z'};
+    for (const reading of [
+        {...provider([future]), stale: true}, {...provider([future]), error: 'offline'}, provider([]),
+        provider([{...future, usedPercent: 84.99}]), provider([{...future, resetsAt: undefined}]),
+        provider([{...future, resetsAt: 'invalid'}]), provider([{...future, resetsAt: '2026-11-02T12:00:00Z'}])
+    ]) {
+        assert.equal(state.usageAlerts(parse([reading]), now, '{}').alerts.length, 0);
+    }
+    for (const history of ['broken', 'null', '[]']) {
+        const result = state.usageAlerts(parse([provider([future, future])]), now, history);
+        assert.equal(result.alerts.length, 1);
+    }
+});
+
+test('outdated access and pace indicators never appear on stale readings or a helper failure', () => {
+    const weekly = {label: 'Weekly', usedPercent: 50, rateLimitReachedType: 'rate_limit_reached', aheadOfPace: true};
+    const [reading] = parse([{...provider([weekly]), ordinaryUsageAllowed: false}]);
+    for (const failure of [{stale: true}, {error: 'helper failed'}, {error: ''}]) {
+        const current = state.currentProvider({...reading, ...failure}, Date.parse(reading.checkedAt));
+        assert.equal(current.windows[0].usedPercent, 50);
+        assert.equal(current.windows[0].rateLimitReachedType, null);
+        assert.equal(current.windows[0].aheadOfPace, null);
+        assert.equal(current.ordinaryUsageAllowed, null);
+        assert.equal(state.needsAttention([current]), false);
+    }
+    assert.equal(reading.windows[0].aheadOfPace, true);
+    assert.equal(reading.ordinaryUsageAllowed, false);
+});
+
+test('unrecognized restriction codes cannot announce a guessed limit', () => {
+    const [reading] = parse([provider([{label: 'Weekly', usedPercent: 10, rateLimitReachedType: 'unknown'}])]);
+    assert.equal(reading.windows[0].rateLimitReachedType, null);
+    assert.equal(state.needsAttention([reading]), false);
+});
+
+test('an expired reading cannot assert the account is still blocked', () => {
+    const reset = '2026-11-02T13:00:00Z';
+    const [reading] = parse([{...provider([{label: 'Weekly', usedPercent: 80, resetsAt: reset}]),
+        ordinaryUsageAllowed: false}]);
+    assert.equal(state.currentProvider(reading, Date.parse(reset) - 1).ordinaryUsageAllowed, false);
+    assert.equal(state.currentProvider(reading, Date.parse(reset)).ordinaryUsageAllowed, null);
 });

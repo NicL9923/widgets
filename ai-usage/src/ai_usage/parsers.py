@@ -62,6 +62,8 @@ MONTH_NUMBERS = {
 # and         "Current week (Fable): 12.5% used - resets Aug 11, 1:30pm (America/Chicago)"
 CLAUDE_WINDOW_RE = re.compile(
     r"^Current (session|week(?: \([^)]+\))?):\s*(\d{1,3}(?:\.\d+)?)% used\s*[\u00b7-]\s*"
+    # 2.1.346 adds a day marker on weekly rows. Never parse activity stats as limits.
+    r"(?:(day [1-7] of 7)\s*[\u00b7-]\s*)?"
     # Claude Code 2.1.317 changed "Nov 3, 12:30pm" to "Nov 3 at 12:30pm"; accept both.
     r"resets ([A-Za-z]{3,9}) (\d{1,2})(?:,| at) (\d{1,2})(?::(\d{2}))?(am|pm) \(([^)]+)\)$",
     re.IGNORECASE | re.MULTILINE,
@@ -188,7 +190,7 @@ def parse_claude_usage(output: str, checked_at: datetime) -> tuple[UsageWindow, 
 
     windows: list[UsageWindow] = []
     for match in matches:
-        raw_label, percent, month, day, hour, minute, meridiem, time_zone = match.groups()
+        raw_label, percent, progress, month, day, hour, minute, meridiem, time_zone = match.groups()
         try:
             used_percent = valid_percent(float(percent))
         except ValueError:
@@ -196,6 +198,8 @@ def parse_claude_usage(output: str, checked_at: datetime) -> tuple[UsageWindow, 
         if used_percent is None:
             return ()
         is_session = raw_label.lower() == "session"
+        if is_session and progress:
+            return ()
         suffix_match = re.search(r"\(([^)]+)\)", raw_label)
         suffix = suffix_match.group(1).strip() if suffix_match else None
         duration_mins = SESSION_WINDOW_MINS if is_session else WEEKLY_WINDOW_MINS
@@ -250,7 +254,9 @@ def _codex_timestamp(value: Any) -> str | None:
         return None
 
 
-def _map_codex_window(window: Any, bucket_name: str | None, is_primary: bool) -> UsageWindow | None:
+def _map_codex_window(
+    window: Any, bucket_name: str | None, is_primary: bool, reached_type: str | None
+) -> UsageWindow | None:
     """Map one reported window, or None when it is not a valid window object."""
     if not isinstance(window, dict):
         return None
@@ -264,6 +270,7 @@ def _map_codex_window(window: Any, bucket_name: str | None, is_primary: bool) ->
         window_duration_mins=duration,
         resets_at=_codex_timestamp(window.get("resetsAt")),
         is_primary=is_primary,
+        rate_limit_reached_type=reached_type,
     )
 
 
@@ -280,6 +287,9 @@ def parse_codex_rate_limits(response: Any) -> tuple[UsageWindow, ...]:
     if not isinstance(response, dict):
         return ()
 
+    allowed = response.get("ordinaryUsageAllowed")
+    if allowed is not None and not isinstance(allowed, bool):
+        return ()
     default_limits = response.get("rateLimits")
     if default_limits is not None and not isinstance(default_limits, dict):
         return ()
@@ -326,6 +336,14 @@ def parse_codex_rate_limits(response: Any) -> tuple[UsageWindow, ...]:
 
     windows: list[UsageWindow] = []
     for name, bucket, is_default in buckets:
+        # A sparse default map entry may omit the reason supplied on the legacy view.
+        # An explicit null is authoritative. Never copy it into model-specific buckets.
+        fallback = default_limits.get("rateLimitReachedType") if is_default else None
+        reached_type = bucket.get("rateLimitReachedType", fallback)
+        if reached_type is not None and (
+            not isinstance(reached_type, str) or not reached_type.strip()
+        ):
+            return ()
         for key in ("primary", "secondary"):
             raw_window = bucket.get(key)
             if raw_window is None:
@@ -334,6 +352,7 @@ def parse_codex_rate_limits(response: Any) -> tuple[UsageWindow, ...]:
                 raw_window,
                 name,
                 is_primary=is_default and key == "primary" and not windows,
+                reached_type=reached_type,
             )
             if window is None:
                 return ()
@@ -366,6 +385,59 @@ def parse_codex_banked_resets(response: Any) -> BankedResets | None:
                 )
             )
     return BankedResets(available_count=count, credits=tuple(credits))
+
+
+def parse_grok_usage(output: str) -> tuple[UsageWindow, ...]:
+    """Read the plan report from grok usage --json, never a session's token totals."""
+    try:
+        report = json.loads(output)
+    except (json.JSONDecodeError, TypeError):
+        return ()
+    if not isinstance(report, dict) or report.get("status") != "ok":
+        return ()
+    if report.get("partialFailure") is not None:
+        return ()
+    percent = valid_percent(report.get("usedPercent"))
+    if percent is None:
+        return ()
+    period = report.get("period")
+    if period not in ("weekly", "monthly"):
+        return ()
+    reset = parse_iso_datetime(report.get("resetsAt"))
+    if report.get("resetsAt") is not None and reset is None:
+        return ()
+    plan = UsageWindow(
+        label=period.title(),
+        used_percent=percent,
+        window_duration_mins=WEEKLY_WINDOW_MINS if period == "weekly" else None,
+        resets_at=reset.isoformat() if reset is not None else None,
+        is_primary=True,
+    )
+
+    extra = report.get("payAsYouGo")
+    if extra is None:
+        return (plan,)
+    if not isinstance(extra, dict):
+        return ()
+    mode = extra.get("mode")
+    if mode in ("unlimited", "noPersonalLimit") and extra.get("limitCents") is None:
+        return (plan,)
+    used, limit = extra.get("usedCents"), extra.get("limitCents")
+    if mode != "limited" or type(used) is not int or type(limit) is not int:
+        return ()
+    if used < 0 or limit <= 0:
+        return ()
+    return plan, _grok_cap_window(used, limit, is_primary=False)
+
+
+def _grok_cap_window(used: float, cap: float, *, is_primary: bool) -> UsageWindow:
+    # Both values use the same unit, so an overrun really means fully consumed.
+    # The CLI reports no refill schedule for this cap. Do not borrow the plan reset.
+    return UsageWindow(
+        label="On-demand credits",
+        used_percent=100.0 if used >= cap else used / cap * 100.0,
+        is_primary=is_primary,
+    )
 
 
 GROK_PERIOD_LABELS = {
@@ -446,24 +518,7 @@ def parse_grok_billing(response: Any) -> tuple[UsageWindow, ...]:
         # read. An absent `onDemandUsed` stays absent, like an absent included percent.
         return ()
     if cap is not None and used is not None and cap > 0:
-        # Both sides are the same field pair in the same unit, so a ratio above 1 means
-        # the cap was overrun, not that we misread it. Report that as fully consumed
-        # rather than discarding the window the way an out-of-range reading would be.
-        on_demand_percent = valid_percent(min(100.0, used / cap * 100.0))
-        if on_demand_percent is not None:
-            windows.append(
-                UsageWindow(
-                    label="On-demand credits",
-                    # On-demand spend is a cap, not a pool tied to the plan period, and
-                    # Grok reports no schedule for it. Borrowing the weekly reset would
-                    # assert a refill we never observed.
-                    window_duration_mins=None,
-                    used_percent=on_demand_percent,
-                    resets_at=None,
-                    # Only the ring's fallback when the included pool reported nothing.
-                    is_primary=not windows,
-                )
-            )
+        windows.append(_grok_cap_window(used, cap, is_primary=not windows))
 
     return tuple(windows)
 
@@ -591,6 +646,7 @@ def build_provider(
     checked_at: datetime,
     windows: tuple[UsageWindow, ...],
     banked_resets: BankedResets | None = None,
+    ordinary_usage_allowed: bool | None = None,
 ) -> ProviderUsage:
     """Build a reading, dropping windows whose reset is at or before `checked_at`.
 
@@ -605,5 +661,6 @@ def build_provider(
         checked_at=checked_at.isoformat(),
         windows=windows,
         banked_resets=banked_resets,
+        ordinary_usage_allowed=ordinary_usage_allowed,
     )
     return without_finished_windows(usage, checked_at)

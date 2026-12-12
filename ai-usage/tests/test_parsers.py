@@ -25,6 +25,7 @@ from ai_usage.parsers import (
     parse_codex_banked_resets,
     parse_codex_rate_limits,
     parse_grok_billing,
+    parse_grok_usage,
 )
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -1051,3 +1052,90 @@ def test_valid_percent_normalizes_negative_zero() -> None:
     value = valid_percent(-0.0)
     assert value == 0.0
     assert math.copysign(1.0, value) > 0
+
+
+def test_claude_rejects_malformed_progress_even_with_valid_second_window() -> None:
+    raw = (FIXTURES / "claude_usage_progress.json").read_text(encoding="utf-8")
+    checked = datetime(2026, 12, 11, 23, tzinfo=UTC)
+    assert len(parse_claude_usage(raw, checked)) == 2
+    for bad in ("day 0 of 7", "day 8 of 7", "week 4 of 7", "day 3 of 14", "12% left"):
+        assert parse_claude_usage(raw.replace("day 4 of 7", bad), checked) == ()
+
+
+def test_codex_limit_state_is_bucket_scoped() -> None:
+    response = json.loads((FIXTURES / "codex_rate_limits.json").read_text(encoding="utf-8"))
+    bucket = response["rateLimitsByLimitId"]["codex_bengalfox"]
+    bucket["rateLimitReachedType"] = "workspace_member_credits_depleted"
+    bucket["secondary"] = {"usedPercent": 22}
+    windows = parse_codex_rate_limits(response)
+    assert [w.rate_limit_reached_type for w in windows] == [
+        None,
+        "workspace_member_credits_depleted",
+        "workspace_member_credits_depleted",
+    ]
+    bucket["rateLimitReachedType"] = False
+    assert parse_codex_rate_limits(response) == ()
+
+
+@pytest.mark.parametrize("allowed", [0, "false", {}, []])
+def test_codex_never_infers_permission_from_malformed_account_state(allowed) -> None:
+    assert (
+        parse_codex_rate_limits(
+            {"rateLimits": {"primary": {"usedPercent": 1}}, "ordinaryUsageAllowed": allowed}
+        )
+        == ()
+    )
+
+
+@pytest.mark.parametrize(("used", "expected"), [(0, 0), (125, 25), (550, 100)])
+def test_native_grok_limited_plan_preserves_explicit_zero_and_caps(used, expected) -> None:
+    plan, extra = parse_grok_usage(
+        json.dumps(
+            {
+                "status": "ok",
+                "period": "monthly",
+                "usedPercent": 0,
+                "payAsYouGo": {"mode": "limited", "usedCents": used, "limitCents": 500},
+            }
+        )
+    )
+    assert plan.label == "Monthly" and plan.is_primary and plan.used_percent == 0
+    assert plan.window_duration_mins is None
+    assert extra.label == "On-demand credits" and not extra.is_primary
+    assert extra.used_percent == expected and extra.resets_at is None
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"status": "error"},
+        {"partialFailure": "unavailable"},
+        {"period": "quarterly"},
+        {"usedPercent": None},
+        {"usedPercent": False},
+        {"usedPercent": -1},
+        {"usedPercent": 101},
+        {"resetsAt": "invalid"},
+        {"payAsYouGo": []},
+        {"payAsYouGo": {"mode": "other"}},
+        {"payAsYouGo": {"mode": "limited", "limitCents": 100}},
+        {"payAsYouGo": {"mode": "limited", "usedCents": -1, "limitCents": 100}},
+        {"payAsYouGo": {"mode": "limited", "usedCents": False, "limitCents": 100}},
+        {"payAsYouGo": {"mode": "limited", "usedCents": 0, "limitCents": 0}},
+        {"payAsYouGo": {"mode": "unlimited", "limitCents": 100}},
+    ],
+)
+def test_native_grok_rejects_partial_or_corrupt_windows(override) -> None:
+    captured = json.loads((FIXTURES / "grok_usage.json").read_text(encoding="utf-8"))
+    assert parse_grok_usage(json.dumps(captured | override)) == ()
+
+
+def test_default_codex_reason_only_fills_missing_field_in_matching_bucket() -> None:
+    response = json.loads((FIXTURES / "codex_rate_limits.json").read_text(encoding="utf-8"))
+    reason = "workspace_member_credits_depleted"
+    response["rateLimits"]["rateLimitReachedType"] = reason
+    windows = parse_codex_rate_limits(response)
+    assert [w.rate_limit_reached_type for w in windows] == [reason, None]
+    response["rateLimitsByLimitId"]["codex"]["rateLimitReachedType"] = None
+    windows = parse_codex_rate_limits(response)
+    assert [w.rate_limit_reached_type for w in windows] == [None, None]

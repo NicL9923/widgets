@@ -8,7 +8,7 @@ mkdir -p "$repo_root/build"
 xcrun swiftc -module-cache-path "$repo_root/build/swift-module-cache" \
   "$repo_root/macos/Usage.swift" "$repo_root/tests/macos/main.swift" \
   -o "$repo_root/build/test-macos"
-"$repo_root/build/test-macos"
+"$repo_root/build/test-macos" "$repo_root/tests/fixtures/contract_cases.json"
 # Unbundled executables resolve resources next to themselves.
 rm -rf "$repo_root/build/icons" && cp -R "$repo_root/plasmoid/contents/icons" "$repo_root/build/icons"
 xcrun swiftc -parse-as-library -D TESTING -target "$(uname -m)-apple-macosx14.0" \
