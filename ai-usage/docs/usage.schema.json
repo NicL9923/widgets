@@ -14,11 +14,17 @@
     "window": {
       "type": "object",
       "required": ["label", "usedPercent"],
+      "if": {"required": ["isWeeklySummary"], "properties": {"isWeeklySummary": {"const": true}}},
+      "then": {"properties": {"windowDurationMins": {"enum": [10080, null]}}},
       "properties": {
         "label": {"type": "string"},
         "usedPercent": {"$ref": "#/$defs/percent"},
         "windowDurationMins": {"type": ["integer", "null"], "minimum": 0, "maximum": 9223372036854775807},
         "resetsAt": {"type": ["string", "null"]},
+        "isWeeklySummary": {
+          "type": ["boolean", "null"],
+          "description": "Eligible for the compact weekly display. Use the lowest remaining percentage across current eligible windows."
+        },
         "isPrimary": {"type": ["boolean", "null"]},
         "rateLimitReachedType": {"type": ["string", "null"]},
         "aheadOfPace": {"type": ["boolean", "null"]}

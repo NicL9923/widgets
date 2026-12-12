@@ -61,6 +61,43 @@ test('an unavailable provider has no fabricated percentage', () => {
     assert.equal(reading.maxUsedPercent, null);
 });
 
+test('remaining percentages preserve precision and distinguish exhausted from unavailable', () => {
+    assert.equal(state.remainingPercent(0), 100);
+    assert.equal(state.remainingPercent(85.25), 14.75);
+    assert.equal(state.remainingPercent(100), 0);
+    for (const invalid of [undefined, null, '0', NaN, -1, 101])
+        assert.equal(state.remainingPercent(invalid), null);
+});
+
+test('the panel uses the tightest current weekly pool and keeps 5h limits in details', () => {
+    const week = {isWeeklySummary: true, windowDurationMins: 10080};
+    const [reading] = parse([{...provider([
+        {label: '5h', usedPercent: 99, windowDurationMins: 300},
+        {...week, label: 'Weekly (Gemini)', usedPercent: 0, resetsAt: '2026-11-08T12:00:00Z'},
+        {...week, label: 'Weekly (Claude and GPT)', usedPercent: 90, resetsAt: '2026-11-07T12:00:00Z'},
+    ]), id: 'antigravity', stale: true}]);
+    const at = iso => state.currentProvider(reading, Date.parse(iso), 'Expired');
+    const first = at('2026-11-07T11:59:59Z');
+    assert.equal(first.windows.length, 3);
+    assert.equal(state.weeklySummary(first.windows).usedPercent, 90);
+    assert.equal(state.weeklySummary(at('2026-11-07T12:00:00Z').windows).usedPercent, 0);
+    assert.equal(state.weeklySummary(at('2026-11-08T12:00:00Z').windows), null);
+});
+
+test('the panel requires an explicit weekly summary, even for seven-day windows', () => {
+    const [reading] = parse([provider([
+        {label: 'Weekly', usedPercent: 10, windowDurationMins: 10080},
+        {label: 'Weekly (Fable)', usedPercent: 100, windowDurationMins: 10080, isWeeklySummary: false},
+        {label: 'Other', usedPercent: 2, isWeeklySummary: null}
+    ])]);
+    assert.equal(state.weeklySummary(reading.windows), null);
+    assert.equal(state.weeklySummary([]), null);
+    const [legacy] = parse([provider([{label: 'Weekly', usedPercent: 100, isWeeklySummary: true}])]);
+    assert.equal(state.weeklySummary(legacy.windows).usedPercent, 100);
+    for (const fields of [{isWeeklySummary: 1}, {isWeeklySummary: true, windowDurationMins: 300}])
+        assert.throws(() => parse([provider([{label: 'Weekly', usedPercent: 20, ...fields}])]), /Invalid usage window/);
+});
+
 test('secondary limit warning data does not change the session reading', () => {
     const reading = parse([provider([
         {label: 'Session', usedPercent: 12},
@@ -258,6 +295,16 @@ test('alerts group eligible windows and remember the same reset across polls, ti
     const renewed = state.usageAlerts(next, Date.parse(session.resetsAt), first.history);
     assert.deepEqual(Array.from(renewed.alerts, alert => alert.window.label), ['Session']);
     assert.equal(state.usageAlerts([], Date.parse(weekly.resetsAt), renewed.history).history, '{}');
+});
+
+test('renaming Antigravity sessions to 5h preserves alerts per group and reset', () => {
+    const now = Date.parse('2026-11-02T12:00:00Z');
+    const reading = label => parse([{...provider([{label, usedPercent: 90, windowDurationMins: 300,
+        resetsAt: '2026-11-02T15:00:00Z'}]), id: 'antigravity'}]);
+    const first = state.usageAlerts(reading('Session (Gemini)'), now, '');
+    assert.equal(first.alerts.length, 1);
+    assert.equal(state.usageAlerts(reading('5h (Gemini)'), now, first.history).alerts.length, 0);
+    assert.equal(state.usageAlerts(reading('5h (Claude and GPT)'), now, first.history).alerts.length, 1);
 });
 
 test('alerts require fresh provider readings, a future reset and either critical usage or fast consumption', () => {

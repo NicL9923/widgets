@@ -86,6 +86,8 @@ class UsageWindow:
     resets_at: str | None = None
     is_primary: bool = False
     rate_limit_reached_type: str | None = None
+    # Only account-wide weeklies and Antigravity's group weeklies qualify.
+    is_weekly_summary: bool = False
 
     def ahead_of_pace(self, checked_at: datetime | None) -> bool | None:
         """Compare measured usage with an even budget at the time of the reading."""
@@ -126,6 +128,7 @@ class UsageWindow:
             "windowDurationMins": self.window_duration_mins,
             "resetsAt": self.resets_at,
             "isPrimary": self.is_primary,
+            "isWeeklySummary": self.is_weekly_summary,
         }
         if self.rate_limit_reached_type is not None:
             payload["rateLimitReachedType"] = self.rate_limit_reached_type
@@ -147,6 +150,11 @@ class UsageWindow:
             duration = valid_duration_mins(raw_duration)
             if duration is None:
                 raise ValueError("invalid windowDurationMins")
+        weekly = raw.get("isWeeklySummary")
+        if weekly is not None and not isinstance(weekly, bool):
+            raise TypeError("isWeeklySummary must be a bool or null")
+        if weekly and duration not in (None, WEEKLY_WINDOW_MINS):
+            raise ValueError("invalid weekly duration")
         raw_primary = raw.get("isPrimary", False)
         if not isinstance(raw_primary, bool):
             raise TypeError("isPrimary must be a bool")
@@ -156,6 +164,7 @@ class UsageWindow:
             window_duration_mins=duration,
             resets_at=_optional_str(raw.get("resetsAt")),
             is_primary=raw_primary,
+            is_weekly_summary=weekly is True,
             rate_limit_reached_type=_optional_str(raw.get("rateLimitReachedType")),
         )
 
@@ -238,7 +247,7 @@ class ProviderUsage:
 
     @property
     def primary_window(self) -> UsageWindow | None:
-        """The window the panel ring represents.
+        """The primary detail window in the v1 report, independent of the weekly ring.
 
         Prefers the window explicitly flagged by the provider, then the shortest
         window (the one that bites first), then whatever is most consumed.

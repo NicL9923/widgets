@@ -13,8 +13,6 @@ extension UsageLevel {
 
 private let resetStyle = Date.RelativeFormatStyle(presentation: .named, unitsStyle: .wide)
 
-private func percent(_ value: Double) -> String { "\(Int(value.rounded()))%" }
-
 struct ProviderLogo: View {
     let id: String
 
@@ -31,7 +29,7 @@ struct ProviderLogo: View {
 
 struct UsageRing: View {
     let id: String
-    let usedPercent: Double?
+    let window: UsageWindow?
     var size: CGFloat = 40
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -40,15 +38,15 @@ struct UsageRing: View {
         ZStack {
             Circle().stroke(Color.primary.opacity(0.12), lineWidth: line)
             Circle()
-                .trim(from: 0, to: (usedPercent ?? 0) / 100)
-                .stroke(UsageLevel(usedPercent ?? 0).color,
+                .trim(from: 0, to: (window?.remainingPercent ?? 0) / 100)
+                .stroke(UsageLevel(window?.usedPercent ?? 0).color,
                         style: StrokeStyle(lineWidth: line, lineCap: .round))
                 .rotationEffect(.degrees(-90))
-                .opacity((usedPercent ?? 0) > 0 ? 1 : 0)
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.4), value: usedPercent)
+                .opacity((window?.remainingPercent ?? 0) > 0 ? 1 : 0)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.4), value: window?.remainingPercent)
             ProviderLogo(id: id)
                 .frame(width: size * 0.44, height: size * 0.44)
-                .foregroundStyle(usedPercent == nil ? .tertiary : .primary)
+                .foregroundStyle(window == nil ? .tertiary : .primary)
         }
         .padding(line / 2)
         .frame(width: size, height: size)
@@ -56,22 +54,22 @@ struct UsageRing: View {
 }
 
 struct UsageBar: View {
-    let usedPercent: Double
+    let window: UsageWindow
 
     var body: some View {
         GeometryReader { geometry in
             ZStack(alignment: .leading) {
                 Capsule().fill(Color.primary.opacity(0.1))
-                Capsule().fill(UsageLevel(usedPercent).color)
-                    .frame(width: max(geometry.size.height, geometry.size.width * usedPercent / 100))
-                    .opacity(usedPercent > 0 ? 1 : 0)
+                Capsule().fill(UsageLevel(window.usedPercent).color)
+                    .frame(width: max(geometry.size.height, geometry.size.width * window.remainingPercent / 100))
+                    .opacity(window.remainingPercent > 0 ? 1 : 0)
             }
         }
         .frame(height: 5)
     }
 }
 
-/// One secondary limit, e.g. the weekly window under a session primary.
+/// One secondary limit, such as a session or a model-specific weekly window.
 struct WindowRow: View {
     let window: UsageWindow
     let stale: Bool
@@ -82,11 +80,11 @@ struct WindowRow: View {
             HStack(spacing: 4) {
                 Text(window.label).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 8)
-                Text(percent(window.usedPercent)).monospacedDigit().fontWeight(.medium)
+                Text(window.leftText).monospacedDigit().fontWeight(.medium)
             }
             .font(.callout)
             .foregroundStyle(level == .critical ? Color.red : .primary)
-            UsageBar(usedPercent: window.usedPercent)
+            UsageBar(window: window)
             HStack {
                 if let reset = window.resetsAt.flatMap(parseTimestamp) {
                     Text("Resets \(reset.formatted(resetStyle))")
@@ -122,7 +120,7 @@ struct ProviderCard: View {
         }
         guard let primary else { return "Usage unavailable" }
         guard let reset = primary.resetsAt.flatMap(parseTimestamp) else { return primary.label }
-        return "\(primary.label) · resets \(reset.formatted(resetStyle))"
+        return "\(primary.label)\nResets \(reset.formatted(resetStyle))"
     }
 
     private var notice: String? {
@@ -135,18 +133,20 @@ struct ProviderCard: View {
         let stale = provider?.isStale(at: date, helperFailed: helperFailed) == true
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 12) {
-                UsageRing(id: id, usedPercent: primary?.usedPercent).opacity(stale ? 0.55 : 1)
+                UsageRing(id: id, window: primary).opacity(stale ? 0.55 : 1)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(name).font(.headline)
-                    Text(subtitle).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+                    Text(subtitle).font(.subheadline).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                         .help(primary?.resetsAt.flatMap(parseTimestamp)?
                             .formatted(date: .complete, time: .shortened) ?? "")
                 }
                 Spacer(minLength: 8)
                 if let primary {
-                    Text(percent(primary.usedPercent))
+                    Text(primary.leftText)
                         .font(.system(.title2, design: .rounded).weight(.semibold))
                         .monospacedDigit()
+                        .fixedSize()
                         .foregroundStyle(UsageLevel(primary.usedPercent).color)
                         .opacity(stale ? 0.55 : 1)
                 } else if provider != nil {
@@ -169,11 +169,11 @@ struct ProviderCard: View {
                     .foregroundStyle(.orange)
                 }
                 Spacer(minLength: 4)
-                Toggle("Show in menu bar", isOn: $showInMenuBar)
+                Toggle("Show weekly in menu bar", isOn: $showInMenuBar)
                     .toggleStyle(.switch)
                     .controlSize(.small)
                     .fixedSize()
-                    .accessibilityLabel("Show in menu bar for \(name)")
+                    .accessibilityLabel("Show weekly in menu bar for \(name)")
             }
             .font(.caption)
 

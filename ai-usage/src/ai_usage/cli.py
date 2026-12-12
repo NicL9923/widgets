@@ -95,7 +95,7 @@ def render_plain(providers: list[ProviderUsage]) -> str:
             limit = window.rate_limit_reached_type if provider.ok else None
             reason = f"  {limit.replace('_', ' ')}" if limit else ""
             lines.append(
-                f"  {window.label:<28} {window.used_percent:5.1f}% used{resets}{pace}{reason}"
+                f"  {window.label:<28} {100 - window.used_percent:5.1f}% left{resets}{pace}{reason}"
             )
     return "\n".join(lines) if lines else "No providers available."
 

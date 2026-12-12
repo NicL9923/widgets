@@ -1,13 +1,18 @@
 import Foundation
 
-struct UsageWindow: Decodable {
+struct UsageWindow: Decodable, Equatable {
     let label: String
     let usedPercent: Double
     let windowDurationMins: Int?
     let resetsAt: String?
     let isPrimary: Bool?
+    let isWeeklySummary: Bool?
     let rateLimitReachedType: String?
     let aheadOfPace: Bool?
+
+    var remainingPercent: Double { 100 - usedPercent }
+    var percentText: String { "\(Int(remainingPercent.rounded()))%" }
+    var leftText: String { "\(percentText) left" }
 
     var warning: String? {
         switch rateLimitReachedType {
@@ -64,6 +69,17 @@ struct ProviderUsage: Decodable, Identifiable {
         windows.filter { $0.isCurrent(at: date) }
     }
 
+    /// Only the helper knows which weekly windows represent the provider as a whole.
+    private func weeklyIndex(in current: [UsageWindow]) -> Int? {
+        current.indices.filter { current[$0].isWeeklySummary == true }
+            .max { current[$0].usedPercent < current[$1].usedPercent }
+    }
+
+    func weekly(at date: Date) -> UsageWindow? {
+        let current = currentWindows(at: date)
+        return weeklyIndex(in: current).map { current[$0] }
+    }
+
     func primary(at date: Date) -> UsageWindow? {
         let current = currentWindows(at: date)
         return primaryIndex(in: current).map { current[$0] }
@@ -77,12 +93,12 @@ struct ProviderUsage: Decodable, Identifiable {
         return current
     }
 
-    /// Prefers an explicit `isPrimary` flag, then the helper's label and percentage,
-    /// and otherwise falls back to the helper's
-    /// `primary_window` rule (shortest positive duration, most consumed first, then most
-    /// consumed overall).
+    /// The panel leads with the same week as the menu bar when available.
+    /// Fall back to the helper's primary flag, label and percentage, then the
+    /// shortest positive duration with ties broken by consumption.
     private func primaryIndex(in current: [UsageWindow]) -> Int? {
         guard !current.isEmpty else { return nil }
+        if let weekly = weeklyIndex(in: current) { return weekly }
         if let flagged = current.firstIndex(where: { $0.isPrimary == true }) {
             return flagged
         }
@@ -117,11 +133,6 @@ struct ProviderUsage: Decodable, Identifiable {
     func includedUsageBlocked(at date: Date) -> Bool {
         ordinaryUsageAllowed == false && !stale && error == nil && primary(at: date) != nil
     }
-
-    /// Any current limit at the critical level, including ones other than the primary.
-    func nearLimit(at date: Date) -> Bool {
-        currentWindows(at: date).contains { UsageLevel($0.usedPercent) == .critical }
-    }
 }
 
 struct UsageReport: Decodable {
@@ -140,6 +151,8 @@ struct UsageReport: Decodable {
                         provider.windows.allSatisfy({
                             $0.usedPercent.isFinite && (0...100).contains($0.usedPercent)
                                 && ($0.windowDurationMins ?? 0) >= 0
+                                && ($0.isWeeklySummary != true || $0.windowDurationMins == nil
+                                    || $0.windowDurationMins == 10080)
                         }) else { return false }
                   if provider.windows.isEmpty {
                       return provider.primaryLabel == nil && provider.primaryUsedPercent == nil

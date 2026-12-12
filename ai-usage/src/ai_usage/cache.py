@@ -75,6 +75,7 @@ def _load_state() -> tuple[dict[str, ProviderUsage], set[str]]:
         return {}, set()
 
     cached: dict[str, ProviderUsage] = {}
+    legacy: set[str] = set()
     for provider_id, entry in entries.items():
         if not isinstance(provider_id, str) or not isinstance(entry, dict):
             continue
@@ -82,8 +83,11 @@ def _load_state() -> tuple[dict[str, ProviderUsage], set[str]]:
             parsed = ProviderUsage.from_dict(entry)
             if parsed.id == provider_id and parsed.ok:
                 cached[provider_id] = parsed
+                # Re-probe pre-weekly reports once, retaining details for offline fallback.
+                if any("isWeeklySummary" not in w for w in entry["windows"]):
+                    legacy.add(provider_id)
     retry = raw.get("retry", [])
-    return cached, {pid for pid in cached if not isinstance(retry, list) or pid in retry}
+    return cached, legacy | {pid for pid in cached if not isinstance(retry, list) or pid in retry}
 
 
 def save(entries: dict[str, ProviderUsage], *, retry: set[str] | None = None) -> None:

@@ -202,6 +202,8 @@ def parse_claude_usage(output: str, checked_at: datetime) -> tuple[UsageWindow, 
             return ()
         suffix_match = re.search(r"\(([^)]+)\)", raw_label)
         suffix = suffix_match.group(1).strip() if suffix_match else None
+        if suffix == "":
+            return ()
         duration_mins = SESSION_WINDOW_MINS if is_session else WEEKLY_WINDOW_MINS
         try:
             resets_at = _parse_claude_reset(
@@ -231,15 +233,17 @@ def parse_claude_usage(output: str, checked_at: datetime) -> tuple[UsageWindow, 
                 window_duration_mins=duration_mins,
                 resets_at=resets_at,
                 is_primary=is_session,
+                is_weekly_summary=not is_session and (not suffix or suffix.lower() == "all models"),
             )
         )
     return tuple(windows)
 
 
 def _codex_window_label(bucket_name: str | None, duration_mins: int | None) -> str:
-    base = (
-        "Weekly" if duration_mins is not None and duration_mins >= WEEKLY_WINDOW_MINS else "Session"
-    )
+    if duration_mins is not None and duration_mins > WEEKLY_WINDOW_MINS:
+        base = "Plan"
+    else:
+        base = "Weekly" if duration_mins == WEEKLY_WINDOW_MINS else "Session"
     return f"{base} ({bucket_name})" if bucket_name else base
 
 
@@ -271,6 +275,7 @@ def _map_codex_window(
         resets_at=_codex_timestamp(window.get("resetsAt")),
         is_primary=is_primary,
         rate_limit_reached_type=reached_type,
+        is_weekly_summary=bucket_name is None and duration == WEEKLY_WINDOW_MINS,
     )
 
 
@@ -412,6 +417,7 @@ def parse_grok_usage(output: str) -> tuple[UsageWindow, ...]:
         window_duration_mins=WEEKLY_WINDOW_MINS if period == "weekly" else None,
         resets_at=reset.isoformat() if reset is not None else None,
         is_primary=True,
+        is_weekly_summary=period == "weekly",
     )
 
     extra = report.get("payAsYouGo")
@@ -495,7 +501,7 @@ def parse_grok_billing(response: Any) -> tuple[UsageWindow, ...]:
         included_percent = valid_percent(raw_percent)
         if included_percent is None:
             # Reported but unreadable is not the same as omitted. Falling back to the
-            # on-demand window would show a reassuring ring for a pool we failed to read.
+            # on-demand window would hide the unreadable included pool.
             return ()
         windows.append(
             UsageWindow(
@@ -504,6 +510,10 @@ def parse_grok_billing(response: Any) -> tuple[UsageWindow, ...]:
                 window_duration_mins=duration_mins,
                 resets_at=resets_at,
                 is_primary=True,
+                is_weekly_summary=(
+                    raw_type == "USAGE_PERIOD_TYPE_WEEKLY"
+                    and duration_mins in (None, WEEKLY_WINDOW_MINS)
+                ),
             )
         )
 
@@ -524,7 +534,7 @@ def parse_grok_billing(response: Any) -> tuple[UsageWindow, ...]:
 
 
 ANTIGRAVITY_WINDOWS: dict[str, tuple[str, int]] = {
-    "5h": ("Session", SESSION_WINDOW_MINS),
+    "5h": ("5h", SESSION_WINDOW_MINS),
     "weekly": ("Weekly", WEEKLY_WINDOW_MINS),
 }
 ANTIGRAVITY_NAME_SUFFIX_RE = re.compile(r"\s+limit remaining$", re.IGNORECASE)
@@ -582,6 +592,7 @@ def _antigravity_bucket_window(bucket: Any, group_name: str | None) -> UsageWind
         used_percent=used_percent,
         window_duration_mins=duration_mins,
         resets_at=_antigravity_reset(bucket.get("reset_time")),
+        is_weekly_summary=window_key == "weekly",
         is_primary=False,
     )
 

@@ -8,16 +8,20 @@ Claude Code, Codex, Grok, and Antigravity subscription usage in your KDE Plasma 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](../LICENSE)
 [![Plasma 6](https://img.shields.io/badge/Plasma-6-1d99f3.svg)](https://kde.org/plasma-desktop/)
 
-![AI Usage widget open above a KDE Plasma panel](docs/ai-usage.png)
+![Claude and Antigravity quota left in the Plasma popup](docs/ai-usage.png)
 
 </div>
 
-Each provider gets a usage ring in the panel. Open the widget to see every rate-limit
-window, its reset time, and any Codex resets you have banked. Rings turn orange at 70% and
-red at 85%. The ring shows the primary window. Hover over a provider to see its other
-windows, including weekly and model-specific limits. Claude Code
-doesn't report Claude's banked resets, so the Claude entry links to claude.ai's usage page
-instead.
+Each ring shows **weekly quota left**. A full ring means you have the whole week's
+allowance available. The warning color appears at 30% left and the critical color at
+15% left. A dash means the provider has no current weekly reading.
+
+Claude, Codex, and Grok use the account-wide week. Antigravity shows the model group
+with the least weekly quota left. Open the widget to see every window and reset time,
+including Antigravity's 5-hour and weekly limits by group and Claude's Fable limit
+when available. The popup also shows banked Codex resets. For Claude, use
+[Check resets on claude.ai](https://claude.ai/settings/usage). Claude Code's usage
+command doesn't report the banked count.
 
 The widget uses the provider CLIs you already have signed in. It does not read or store
 OAuth tokens, make model calls, or add anything to your bill.
@@ -55,13 +59,12 @@ cd widgets/ai-usage
 ```
 
 The installer builds a native app for your Mac, installs it to `~/Applications/AI Usage.app`,
-and opens it. There is no Dock icon. The menu bar shows each provider's logo inside a ring
-that fills with its primary usage, followed by the percentage. Rings turn orange from 70%
-and red from 85%. A faded ring means a stale reading, and `–` means unavailable.
-Click the menu bar item for every window, reset time, banked
-Codex reset, and error. Expired windows disappear even when a refresh fails.
+and opens it. There is no Dock icon. The menu bar shows each provider's logo inside its weekly
+ring, followed by the percentage left. A faded ring means the reading is stale.
+Click the menu bar item to check other limits, reset times, and errors.
+Expired windows disappear even when a refresh fails.
 
-Use **Show in menu bar** on each provider card. Hidden providers keep refreshing and
+Use **Show weekly in menu bar** on each provider card. Hidden providers keep refreshing and
 remain in the popup. Antigravity uses the [official icon](https://antigravity.google/press).
 The refresh button bypasses the five-minute helper cache. **Launch at login** is in the
 gear menu and uses macOS login items. The app checks once per minute and after wake.
@@ -110,14 +113,14 @@ git pull
 
 ## Configure
 
-**Ahead of pace** means you have used at least 15 percentage points more than the
-share of the window that has passed. For example, using 65% halfway through a week
+**Ahead of pace** means the percentage of quota left is at least 15 points below
+the percentage of time left. For example, having 35% left halfway through a week
 triggers the warning. It uses the actual reading and a known reset and duration.
 It does not predict when you will run out.
 
 To receive desktop notifications, enable **Notify about high or fast usage** in
 Plasma settings or the Mac gear menu. Alerts are off by default. Each window can
-trigger one alert per reset, at 85% used or when ahead of pace. Stale readings and
+trigger one alert per reset, at 15% left or less or when ahead of pace. Stale readings and
 windows without a known upcoming reset never trigger alerts.
 
 Codex can report that included usage is unavailable independently of the percentage.
@@ -126,7 +129,7 @@ Automatic checks request the banked reset count. Use **Refresh now** for reset d
 Right-click the widget and choose **Configure AI Usage** to select providers, change the
 refresh interval, or show provider names. Middle-click the widget to refresh immediately.
 
-In the popup, use **Show in panel** to hide or restore each provider's panel entry.
+In the popup, use **Show weekly in panel** to hide or restore each provider's panel entry.
 Hidden entries remain in the popup and keep refreshing. Antigravity uses the
 [official Antigravity icon](https://antigravity.google/press).
 
@@ -147,7 +150,7 @@ The installer also adds `ai-usage` to `~/.local/bin`:
 
 ```bash
 ai-usage                    # JSON for scripts and status bars
-ai-usage --plain            # human-readable output
+ai-usage --plain            # percentages left
 ai-usage --refresh          # bypass the cache
 ai-usage --provider codex   # query one provider
 ai-usage --ttl 600          # accept cache entries up to 10 minutes old
@@ -202,7 +205,10 @@ node --test ai-usage/tests/test_ui.cjs
 ```
 
 The [report schema](docs/usage.schema.json) and [shared cases](tests/fixtures/contract_cases.json)
-describe version 1. Python, Node.js and Swift check the same valid and malformed reports.
+describe version 1. JSON keeps `usedPercent` and `primaryUsedPercent` for compatibility.
+The helper sets `isWeeklySummary` on eligible windows. Both interfaces choose the
+current eligible window with the least quota left. Python, Node.js and Swift check
+the same valid and malformed reports.
 
 After CLI upgrades, run the opt-in checks from `ai-usage/` on a signed-in machine.
 They bypass the cache, check the actual helper report and print CLI versions and

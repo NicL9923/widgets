@@ -3,6 +3,7 @@ import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import org.kde.plasma.components as PlasmaComponents
 import org.kde.plasma.plasmoid
+import "UsageState.js" as UsageState
 
 MouseArea {
     id: compact
@@ -66,9 +67,11 @@ MouseArea {
                 id: providerEntry
 
                 required property var modelData
-                readonly property bool hasReading: modelData.hasReading === true
+                readonly property var weekly: UsageState.weeklySummary(modelData.windows)
+                readonly property bool hasReading: weekly !== null
+                readonly property real remaining: hasReading ? UsageState.remainingPercent(weekly.usedPercent) : 0
                 readonly property string statusText: hasReading
-                    ? i18n("%1%", Math.round(modelData.primaryUsedPercent))
+                    ? i18n("%1%", Math.round(remaining))
                     : "—"
                 readonly property string labelText: (Plasmoid.configuration.showProviderLabels && !compact.vertical
                     ? modelData.displayName + " " : "") + statusText
@@ -96,9 +99,9 @@ MouseArea {
                     UsageRing {
                         anchors.fill: parent
                         visible: providerEntry.hasReading
-                        value: providerEntry.hasReading ? providerEntry.modelData.primaryUsedPercent : 0
+                        value: providerEntry.remaining
                         ringColor: providerEntry.hasReading
-                            ? root.usageColor(providerEntry.modelData.primaryUsedPercent)
+                            ? root.usageColor(providerEntry.weekly.usedPercent)
                             : Kirigami.Theme.disabledTextColor
                         trackColor: Kirigami.Theme.textColor
                         markSource: compact.showLogos ? root.providerMark(providerEntry.modelData.id) : ""
@@ -159,7 +162,7 @@ MouseArea {
                     hoverEnabled: true
 
                     PlasmaComponents.ToolTip {
-                        text: root.providerSummary(providerEntry.modelData)
+                        text: root.providerSummary(providerEntry.modelData, true)
                         visible: providerHover.containsMouse
                         delay: Kirigami.Units.toolTipDelay
                     }
