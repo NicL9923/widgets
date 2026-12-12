@@ -214,7 +214,7 @@ function currentProvider(provider, now, expiredError) {
         return provider;
     // Both the popup and the tooltip use this view. A cached percentage can be useful
     // after an outage, but past restrictions and pace are not current advice.
-    if (provider.stale || provider.error != null) {
+    if (!provider.hasReading || provider.stale || provider.error != null) {
         provider = Object.assign({}, provider, {
             stale: provider.hasReading,
             ordinaryUsageAllowed: null,
@@ -231,6 +231,7 @@ function currentProvider(provider, now, expiredError) {
     if (current.length === 0) {
         return Object.assign({}, provider, {
             windows: [],
+            ordinaryUsageAllowed: null,
             hasReading: false,
             ok: false,
             stale: false,

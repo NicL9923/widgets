@@ -336,7 +336,10 @@ def parse_codex_rate_limits(response: Any) -> tuple[UsageWindow, ...]:
 
     windows: list[UsageWindow] = []
     for name, bucket, is_default in buckets:
-        reached_type = bucket.get("rateLimitReachedType")
+        # A sparse default map entry may omit the reason supplied on the legacy view.
+        # An explicit null is authoritative. Never copy it into model-specific buckets.
+        fallback = default_limits.get("rateLimitReachedType") if is_default else None
+        reached_type = bucket.get("rateLimitReachedType", fallback)
         if reached_type is not None and (
             not isinstance(reached_type, str) or not reached_type.strip()
         ):

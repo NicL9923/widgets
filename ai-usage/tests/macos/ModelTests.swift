@@ -32,6 +32,9 @@ struct ModelTests {
         let provider = try UsageReport.decode(Data(payload.utf8)).providers[0]
         precondition(provider.ordinaryUsageAllowed == false && provider.primary(at: now)?.warning == "Ahead of pace")
         precondition(provider.secondaryWindows(at: now).first?.warning == "Member usage limit reached")
+        precondition(provider.includedUsageBlocked(at: now))
+        precondition(!provider.includedUsageBlocked(at: parseTimestamp("2026-11-09T12:00:00Z")!),
+                     "Do not carry a previous period's restriction past its reset")
         let first = try batch(payload)
         precondition(first.lines.count == 2 && first.lines[0].contains("Session")
                      && first.lines[1].contains("85%"), "Group primary and secondary warnings")

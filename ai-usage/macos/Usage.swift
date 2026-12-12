@@ -114,6 +114,10 @@ struct ProviderUsage: Decodable, Identifiable {
         primary(at: date) != nil && (stale || error != nil || helperFailed)
     }
 
+    func includedUsageBlocked(at date: Date) -> Bool {
+        ordinaryUsageAllowed == false && !stale && error == nil && primary(at: date) != nil
+    }
+
     /// Any current limit at the critical level, including ones other than the primary.
     func nearLimit(at date: Date) -> Bool {
         currentWindows(at: date).contains { UsageLevel($0.usedPercent) == .critical }

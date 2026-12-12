@@ -1128,3 +1128,14 @@ def test_native_grok_limited_plan_preserves_explicit_zero_and_caps(used, expecte
 def test_native_grok_rejects_partial_or_corrupt_windows(override) -> None:
     captured = json.loads((FIXTURES / "grok_usage.json").read_text(encoding="utf-8"))
     assert parse_grok_usage(json.dumps(captured | override)) == ()
+
+
+def test_default_codex_reason_only_fills_missing_field_in_matching_bucket() -> None:
+    response = json.loads((FIXTURES / "codex_rate_limits.json").read_text(encoding="utf-8"))
+    reason = "workspace_member_credits_depleted"
+    response["rateLimits"]["rateLimitReachedType"] = reason
+    windows = parse_codex_rate_limits(response)
+    assert [w.rate_limit_reached_type for w in windows] == [reason, None]
+    response["rateLimitsByLimitId"]["codex"]["rateLimitReachedType"] = None
+    windows = parse_codex_rate_limits(response)
+    assert [w.rate_limit_reached_type for w in windows] == [None, None]

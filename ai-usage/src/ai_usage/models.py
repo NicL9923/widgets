@@ -69,10 +69,11 @@ def valid_duration_mins(value: Any) -> int | None:
     """Return `value` as a non-negative whole number of minutes, or None."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    number = float(value)
-    if not math.isfinite(number) or number < 0.0:
+    # The CLI supplies whole int64 minutes. Check bounds before any float conversion
+    # so a malformed JSON integer cannot break serialization of the entire report.
+    if not 0 <= value < 2**63 or (isinstance(value, float) and not value.is_integer()):
         return None
-    return int(number)
+    return int(value)
 
 
 @dataclass(frozen=True, slots=True)

@@ -296,3 +296,11 @@ test('unrecognized restriction codes cannot announce a guessed limit', () => {
     assert.equal(reading.windows[0].rateLimitReachedType, null);
     assert.equal(state.needsAttention([reading]), false);
 });
+
+test('an expired reading cannot assert the account is still blocked', () => {
+    const reset = '2026-11-02T13:00:00Z';
+    const [reading] = parse([{...provider([{label: 'Weekly', usedPercent: 80, resetsAt: reset}]),
+        ordinaryUsageAllowed: false}]);
+    assert.equal(state.currentProvider(reading, Date.parse(reset) - 1).ordinaryUsageAllowed, false);
+    assert.equal(state.currentProvider(reading, Date.parse(reset)).ordinaryUsageAllowed, null);
+});

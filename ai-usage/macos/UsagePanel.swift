@@ -159,7 +159,7 @@ struct ProviderCard: View {
             HStack {
                 if !stale, !helperFailed {
                     VStack(alignment: .leading, spacing: 2) {
-                        if provider?.ordinaryUsageAllowed == false {
+                        if provider?.includedUsageBlocked(at: date) == true {
                             Text("Included usage unavailable")
                         }
                         if let warning = primary?.warning {
