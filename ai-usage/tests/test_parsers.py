@@ -346,11 +346,9 @@ class TestClaudeParsing:
         )
         assert [(w.used_percent, w.resets_at) for w in windows] == [(3.0, None)]
 
-    def test_whitespace_model_suffix_collapses_to_weekly(self, checked_at: datetime) -> None:
-        windows = parse_claude_usage(
-            envelope(claude_line("week (   )", "12", "Aug 11, 1am")), checked_at
-        )
-        assert [w.label for w in windows] == ["Weekly"]
+    def test_bare_week_is_an_account_week(self, checked_at: datetime) -> None:
+        windows = parse_claude_usage(envelope(claude_line("week", "12", "Aug 11, 1am")), checked_at)
+        assert [(w.label, w.is_weekly_summary) for w in windows] == [("Weekly", True)]
 
 
 class TestCodexParsing:
