@@ -59,16 +59,20 @@ def _lock() -> Iterator[None]:
 
 
 def load() -> dict[str, ProviderUsage]:
+    return _load_state()[0]
+
+
+def _load_state() -> tuple[dict[str, ProviderUsage], set[str]]:
     path = cache_path()
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return {}
+    except (OSError, ValueError):
+        return {}, set()
     if not isinstance(raw, dict) or raw.get("version") != CONTRACT_VERSION:
-        return {}
+        return {}, set()
     entries = raw.get("providers")
     if not isinstance(entries, dict):
-        return {}
+        return {}, set()
 
     cached: dict[str, ProviderUsage] = {}
     for provider_id, entry in entries.items():
@@ -78,10 +82,11 @@ def load() -> dict[str, ProviderUsage]:
             parsed = ProviderUsage.from_dict(entry)
             if parsed.id == provider_id and parsed.ok:
                 cached[provider_id] = parsed
-    return cached
+    retry = raw.get("retry", [])
+    return cached, {pid for pid in cached if not isinstance(retry, list) or pid in retry}
 
 
-def save(entries: dict[str, ProviderUsage]) -> None:
+def save(entries: dict[str, ProviderUsage], *, retry: set[str] | None = None) -> None:
     directory = cache_dir()
     try:
         directory.mkdir(parents=True, exist_ok=True)
@@ -90,6 +95,7 @@ def save(entries: dict[str, ProviderUsage]) -> None:
 
     payload = {
         "version": CONTRACT_VERSION,
+        "retry": sorted(retry or ()),
         "providers": {
             pid: usage.to_dict() for pid, usage in entries.items() if usage.ok and usage.id == pid
         },
@@ -138,7 +144,7 @@ def resolve(
     unique_ids = list(dict.fromkeys(provider_ids))
     with _lock():
         current_now = now() if callable(now) else now
-        stored = load()
+        stored, retry = _load_state()
         # A window that has reset since the last probe makes the whole reading due, even
         # inside the TTL, so the ring never sits on a finished period until the next tick.
         # Checking `0 <= age < ttl` also fails closed on negative ages (backward clock jump
@@ -147,6 +153,7 @@ def resolve(
             pid
             for pid in unique_ids
             if force
+            or pid in retry
             or pid not in stored
             or not stored[pid].ok
             or not (0.0 <= age_seconds(stored[pid], current_now) < ttl)
@@ -188,5 +195,10 @@ def resolve(
         # until a probe succeeds, including across calls scoped to other providers.
         persisted = dict(stored)
         persisted.update({usage.id: usage for usage in fresh.values() if usage.ok})
-        save(persisted)
+        # A failed forced refresh can happen well inside the TTL. Invalidate only
+        # that provider until it succeeds, without storing any error or failed data.
+        if needed:
+            retry.update(pid for pid in needed if pid in stored)
+            retry.difference_update(pid for pid, usage in fresh.items() if usage.ok)
+            save(persisted, retry=retry)
         return [merged[pid] for pid in unique_ids if pid in merged]

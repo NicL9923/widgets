@@ -25,9 +25,9 @@ OAuth tokens, make model calls, or add anything to your bill.
 | Provider | Usage source |
 | --- | --- |
 | Codex | `codex app-server` |
-| Claude Code | `claude --print /usage` |
-| Grok | `grok agent` |
-| Antigravity | `agy usage` |
+| Claude Code | `claude --print /usage --no-session-persistence --output-format json` |
+| Grok | `grok usage --json`, with isolated `grok agent` fallback for unsupported builds |
+| Antigravity | `agy usage --json` |
 
 ## Requirements
 
@@ -110,6 +110,19 @@ git pull
 
 ## Configure
 
+**Ahead of pace** means you have used at least 15 percentage points more than the
+share of the window that has passed. For example, using 65% halfway through a week
+triggers the warning. It uses the actual reading and a known reset and duration.
+It does not predict when you will run out.
+
+To receive desktop notifications, enable **Notify about high or fast usage** in
+Plasma settings or the Mac gear menu. Alerts are off by default. Each window can
+trigger one alert per reset, at 85% used or when ahead of pace. Stale readings and
+windows without a known upcoming reset never trigger alerts.
+
+Codex can report that included usage is unavailable independently of the percentage.
+Automatic checks request the banked reset count. Use **Refresh now** for reset details.
+
 Right-click the widget and choose **Configure AI Usage** to select providers, change the
 refresh interval, or show provider names. Middle-click the widget to refresh immediately.
 
@@ -155,7 +168,7 @@ ai-usage --provider claude --refresh --plain
   exists and that the configured helper path is correct.
 - **Unavailable provider.** Confirm that its CLI can show subscription usage and is signed
   in. If the widget says you are signed out, run `claude auth login` for Claude Code,
-  `grok login` for Grok, or `agy` for Antigravity. Grok can also omit
+  `grok login` for Grok, or `agy login` for Antigravity. Older Antigravity builds use `agy`. Grok can also omit
   its percentage until the current period has some usage.
 - **Frozen numbers.** Middle-click the widget or use `ai-usage --refresh`.
 - **Blank widget after an update.** Check QML errors with
@@ -188,7 +201,20 @@ python3 -m venv .venv
 node --test ai-usage/tests/test_ui.cjs
 ```
 
-The widget state tests use Node.js's built-in test runner.
+The [report schema](docs/usage.schema.json) and [shared cases](tests/fixtures/contract_cases.json)
+describe version 1. Python, Node.js and Swift check the same valid and malformed reports.
+
+After CLI upgrades, run the opt-in checks from `ai-usage/` on a signed-in machine.
+They bypass the cache, check the actual helper report and print CLI versions and
+window counts. A selected provider without a usable reading fails the check.
+
+```bash
+AI_USAGE_LIVE=1 ../.venv/bin/python -m pytest -s tests/test_contract.py
+AI_USAGE_LIVE=claude,grok ../.venv/bin/python -m pytest -s tests/test_contract.py
+```
+
+Keep the regular suite offline. When adding fixtures, remove account identifiers,
+session IDs, paths, credentials and unrelated activity before committing.
 
 On macOS, build the app and run its contract and helper integration tests from `ai-usage/`:
 

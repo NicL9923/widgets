@@ -143,6 +143,15 @@ PlasmaExtras.Representation {
 
                     PlasmaComponents.Label {
                         Layout.fillWidth: true
+                        visible: usage.ordinaryUsageAllowed === false
+                        text: i18n("Included usage unavailable")
+                        wrapMode: Text.WordWrap
+                        color: Kirigami.Theme.negativeTextColor
+                        opacity: usage.stale ? 0.6 : 1
+                    }
+
+                    PlasmaComponents.Label {
+                        Layout.fillWidth: true
                         visible: root.loaded && (!providerCard.hasReading || !!usage.error)
                         wrapMode: Text.WordWrap
                         font: Kirigami.Theme.smallFont
@@ -241,32 +250,43 @@ PlasmaExtras.Representation {
 
                                 Accessible.role: Accessible.ProgressBar
                                 Accessible.name: modelData.label
-                                Accessible.description: i18n("%1% used", Math.round(modelData.usedPercent))
+                                Accessible.description: root.windowSummary(modelData)
                             }
 
-                            PlasmaComponents.Label {
+                            RowLayout {
                                 Layout.fillWidth: true
-                                visible: text !== ""
-                                horizontalAlignment: Text.AlignRight
-                                wrapMode: Text.WordWrap
-                                font: Kirigami.Theme.smallFont
-                                opacity: 0.7
-                                text: {
-                                    const reset = root.resetText(modelData.resetsAt);
-                                    return reset;
+
+                                PlasmaComponents.Label {
+                                    Layout.fillWidth: true
+                                    visible: text !== ""
+                                    text: root.windowWarning(modelData)
+                                    wrapMode: Text.WordWrap
+                                    font: Kirigami.Theme.smallFont
+                                    color: modelData.rateLimitReachedType
+                                        ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.neutralTextColor
                                 }
 
-                                MouseArea {
-                                    id: resetHover
+                                PlasmaComponents.Label {
+                                    Layout.fillWidth: true
+                                    visible: text !== ""
+                                    horizontalAlignment: Text.AlignRight
+                                    wrapMode: Text.WordWrap
+                                    font: Kirigami.Theme.smallFont
+                                    opacity: 0.7
+                                    text: root.resetText(modelData.resetsAt)
 
-                                    anchors.fill: parent
-                                    acceptedButtons: Qt.NoButton
-                                    hoverEnabled: true
+                                    MouseArea {
+                                        id: resetHover
 
-                                    PlasmaComponents.ToolTip {
-                                        text: root.formatReset(modelData.resetsAt)
-                                        visible: resetHover.containsMouse && text !== ""
-                                        delay: Kirigami.Units.toolTipDelay
+                                        anchors.fill: parent
+                                        acceptedButtons: Qt.NoButton
+                                        hoverEnabled: true
+
+                                        PlasmaComponents.ToolTip {
+                                            text: root.formatReset(modelData.resetsAt)
+                                            visible: resetHover.containsMouse && text !== ""
+                                            delay: Kirigami.Units.toolTipDelay
+                                        }
                                     }
                                 }
                             }

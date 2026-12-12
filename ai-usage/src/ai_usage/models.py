@@ -13,6 +13,7 @@ SESSION_WINDOW_MINS = 5 * 60
 WEEKLY_WINDOW_MINS = 7 * 24 * 60
 
 PERCENT_TOLERANCE = 0.5
+PACE_LEAD_POINTS = 15
 
 
 def parse_iso_datetime(value: Any) -> datetime | None:
@@ -83,6 +84,22 @@ class UsageWindow:
     window_duration_mins: int | None = None
     resets_at: str | None = None
     is_primary: bool = False
+    rate_limit_reached_type: str | None = None
+
+    def ahead_of_pace(self, checked_at: datetime | None) -> bool | None:
+        """Compare measured usage with an even budget at the time of the reading."""
+        reset = parse_iso_datetime(self.resets_at)
+        if not self.window_duration_mins or reset is None or checked_at is None:
+            return None
+        try:
+            remaining = (reset.astimezone(UTC) - checked_at.astimezone(UTC)).total_seconds()
+        except (ValueError, OverflowError, OSError):
+            return None
+        duration = self.window_duration_mins * 60
+        if not 0 < remaining <= duration:
+            return None
+        elapsed_percent = 100 * (duration - remaining) / duration
+        return self.used_percent >= elapsed_percent + PACE_LEAD_POINTS
 
     def has_reset(self, now: datetime) -> bool:
         """Whether this window's reset is at or before `now`.
@@ -101,14 +118,20 @@ class UsageWindow:
         except (TypeError, ValueError, OverflowError, OSError):
             return False
 
-    def to_dict(self) -> dict[str, Any]:
-        return {
+    def to_dict(self, checked_at: datetime | None = None) -> dict[str, Any]:
+        payload = {
             "label": self.label,
             "usedPercent": self.used_percent,
             "windowDurationMins": self.window_duration_mins,
             "resetsAt": self.resets_at,
             "isPrimary": self.is_primary,
         }
+        if self.rate_limit_reached_type is not None:
+            payload["rateLimitReachedType"] = self.rate_limit_reached_type
+        ahead = self.ahead_of_pace(checked_at)
+        if ahead is not None:
+            payload["aheadOfPace"] = ahead
+        return payload
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> UsageWindow:
@@ -132,6 +155,7 @@ class UsageWindow:
             window_duration_mins=duration,
             resets_at=_optional_str(raw.get("resetsAt")),
             is_primary=raw_primary,
+            rate_limit_reached_type=_optional_str(raw.get("rateLimitReachedType")),
         )
 
 
@@ -196,6 +220,7 @@ class ProviderUsage:
     banked_resets: BankedResets | None = None
     error: str | None = None
     stale: bool = False
+    ordinary_usage_allowed: bool | None = None
 
     @property
     def ok(self) -> bool:
@@ -241,7 +266,8 @@ class ProviderUsage:
 
     def to_dict(self) -> dict[str, Any]:
         primary = self.primary_window
-        return {
+        checked = parse_iso_datetime(self.checked_at) if self.ok else None
+        payload = {
             "id": self.id,
             "displayName": self.display_name,
             "ok": self.ok,
@@ -253,9 +279,12 @@ class ProviderUsage:
             "primaryUsedPercent": primary.used_percent if primary else None,
             "primaryLabel": primary.label if primary else None,
             "maxUsedPercent": self.max_used_percent if self.windows else None,
-            "windows": [w.to_dict() for w in self.windows],
+            "windows": [w.to_dict(checked) for w in self.windows],
             "bankedResets": self.banked_resets.to_dict() if self.banked_resets else None,
         }
+        if self.ordinary_usage_allowed is not None:
+            payload["ordinaryUsageAllowed"] = self.ordinary_usage_allowed
+        return payload
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> ProviderUsage:
@@ -265,6 +294,9 @@ class ProviderUsage:
         if not isinstance(raw_windows, list):
             raise TypeError("windows must be a list")
         raw_banked = raw.get("bankedResets")
+        allowed = raw.get("ordinaryUsageAllowed")
+        if allowed is not None and not isinstance(allowed, bool):
+            raise TypeError("ordinaryUsageAllowed must be a bool or null")
         raw_stale = raw.get("stale", False)
         if not isinstance(raw_stale, bool):
             raise TypeError("stale must be a bool")
@@ -277,6 +309,7 @@ class ProviderUsage:
             banked_resets=BankedResets.from_dict(raw_banked) if raw_banked is not None else None,
             error=_optional_str(raw.get("error")),
             stale=raw_stale,
+            ordinary_usage_allowed=allowed,
         )
 
 

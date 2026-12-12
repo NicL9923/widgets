@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
+import org.kde.notification as KNotifications
 import org.kde.plasma.components as PlasmaComponents
 import org.kde.plasma.core as PlasmaCore
 import org.kde.plasma.plasma5support as Plasma5Support
@@ -109,15 +110,59 @@ PlasmoidItem {
         return i18n("Resets in %1", durationText(minutes));
     }
 
+    function windowWarning(window) {
+        switch (window.rateLimitReachedType) {
+        case "workspace_owner_credits_depleted": return i18n("Workspace credits depleted");
+        case "workspace_member_credits_depleted": return i18n("Member credits depleted");
+        case "workspace_owner_usage_limit_reached": return i18n("Workspace usage limit reached");
+        case "workspace_member_usage_limit_reached": return i18n("Member usage limit reached");
+        default:
+            if (window.rateLimitReachedType)
+                return i18n("Usage limit reached");
+            return window.aheadOfPace ? i18n("Ahead of pace") : "";
+        }
+    }
+
+    function windowSummary(window) {
+        const warning = windowWarning(window);
+        return i18n("%1: %2% used", window.label, Math.round(window.usedPercent))
+            + (warning ? " · " + warning : "");
+    }
+
     function providerSummary(provider) {
+        const access = provider.ordinaryUsageAllowed === false ? "\n" + i18n("Included usage unavailable") : "";
         if (!provider.hasReading)
             return !root.loaded ? i18n("%1: loading", provider.displayName)
-                : i18n("%1: unavailable. %2", provider.displayName, provider.error || "");
-        let summary = provider.windows.map(function(window) {
-            return i18n("%1: %2% used", window.label, Math.round(window.usedPercent));
-        }).join("\n");
-        return provider.displayName + "\n" + summary + "\n" + updatedText(provider)
+                : i18n("%1: unavailable. %2", provider.displayName, provider.error || "") + access;
+        const summary = provider.windows.map(window => root.windowSummary(window)).join("\n");
+        return provider.displayName + access + "\n" + summary + "\n" + updatedText(provider)
             + (provider.error ? "\n" + provider.error : "");
+    }
+
+    KNotifications.Notification {
+        id: usageNotification
+        componentName: "plasma_workspace"
+        eventId: "notification"
+        autoDelete: false
+        iconName: "speedometer"
+        title: i18n("AI Usage")
+    }
+
+    function notifyUsage() {
+        if (!Plasmoid.configuration.notifyOnUsage)
+            return;
+        const saved = Plasmoid.configuration.usageAlertHistory;
+        const result = UsageState.usageAlerts(root.readings, root.clockNow, saved);
+        if (result.alerts.length > 0) {
+            // Notification bodies accept markup. Treat every provider's labels as text.
+            usageNotification.text = result.alerts.map(function(alert) {
+                const line = alert.provider.displayName + " · " + root.windowSummary(alert.window);
+                return line.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+            }).join("\n");
+            usageNotification.sendEvent();
+        }
+        if (saved !== result.history)
+            Plasmoid.configuration.usageAlertHistory = result.history;
     }
 
     function fail(message) {
@@ -137,7 +182,9 @@ PlasmoidItem {
             root.loaded = true;
         } catch (error) {
             fail(i18n("Could not read helper output"));
+            return;
         }
+        notifyUsage();
     }
 
     function start(request) {

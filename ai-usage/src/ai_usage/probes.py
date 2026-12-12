@@ -35,6 +35,7 @@ from .parsers import (
     parse_codex_banked_resets,
     parse_codex_rate_limits,
     parse_grok_billing,
+    parse_grok_usage,
 )
 from .providers import PROVIDER_NAMES, PROVIDERS_BY_ID
 
@@ -196,7 +197,7 @@ def _slug(value: str) -> str:
 def _purge_claude_session(session_id: str | None, probe_cwd: Path, preexisting: set[Path]) -> None:
     """Delete the transcript Claude writes for the probe.
 
-    Every `claude --print` invocation persists a session JSONL under
+    Older CLIs could persist a session JSONL despite our no-persistence flag under
     `<config>/projects/<slugified-cwd>/`. At widget polling cadence that would leave
     hundreds of junk transcripts per day and inflate the local activity stats, so we
     clean up after ourselves.
@@ -285,6 +286,7 @@ def probe_claude(
         executable,
         "--print",
         "/usage",
+        "--no-session-persistence",
         "--output-format",
         "json",
         "--permission-mode",
@@ -346,6 +348,8 @@ def _stdio_jsonrpc_request(
     messages: tuple[dict[str, Any], ...],
     timeout: float,
     response_id: int = 1,
+    *,
+    retry_without_params: bool = False,
 ) -> tuple[Any | None, str | None]:
     """Run one JSON-RPC exchange against a CLI that speaks JSON-RPC over stdio.
 
@@ -353,7 +357,8 @@ def _stdio_jsonrpc_request(
     request has to be issued over a live pipe and the response read incrementally rather
     than via `communicate()`. `messages` is written in order; the first response
     carrying `response_id` is returned and everything else (notifications, handshake
-    replies) is ignored.
+    replies) is ignored. A caller can opt into one retry of the last request with
+    null parameters if the server explicitly rejects the parameters (-32602).
     """
     program = command[0]
     try:
@@ -379,6 +384,7 @@ def _stdio_jsonrpc_request(
     responses: queue.Queue[tuple[str, Any]] = queue.Queue()
 
     def pump() -> None:
+        expected_id = response_id
         try:
             for line in stdout:
                 try:
@@ -387,7 +393,17 @@ def _stdio_jsonrpc_request(
                     continue
                 if isinstance(message, dict):
                     msg_id = message.get("id")
-                    if not isinstance(msg_id, bool) and msg_id == response_id:
+                    if not isinstance(msg_id, bool) and msg_id == expected_id:
+                        detail = message.get("error")
+                        if (
+                            retry_without_params
+                            and expected_id == response_id
+                            and isinstance(detail, dict)
+                            and detail.get("code") == -32602
+                        ):
+                            expected_id += 1
+                            responses.put(("retry", None))
+                            continue
                         responses.put(("response", message))
                         return
         finally:
@@ -400,19 +416,23 @@ def _stdio_jsonrpc_request(
 
     response: Any | None = None
     error: str | None = None
+    deadline = time.monotonic() + timeout
     try:
         for message in messages:
             stdin.write(json.dumps(message) + "\n")
             stdin.flush()
+        kind, response = responses.get(timeout=timeout)
+        if kind == "retry":
+            retry = {**messages[-1], "id": response_id + 1, "params": None}
+            stdin.write(json.dumps(retry) + "\n")
+            stdin.flush()
+            kind, response = responses.get(timeout=max(0.0, deadline - time.monotonic()))
+        if kind == "eof":
+            error = f"{program} exited before responding"
     except (OSError, ValueError) as write_error:
         error = f"{program} closed early ({write_error})"
-    else:
-        try:
-            kind, response = responses.get(timeout=timeout)
-            if kind == "eof":
-                error = f"{program} exited before responding"
-        except queue.Empty:
-            error = f"timed out after {timeout:g}s"
+    except queue.Empty:
+        error = f"timed out after {timeout:g}s"
     finally:
         _stop_jsonrpc_process(process, stdin, stdout, reader)
 
@@ -456,7 +476,10 @@ def _stop_jsonrpc_process(
 
 
 def probe_codex(
-    executable: str = PROVIDERS_BY_ID[CODEX_ID].cli, timeout: float = DEFAULT_TIMEOUT
+    executable: str = PROVIDERS_BY_ID[CODEX_ID].cli,
+    timeout: float = DEFAULT_TIMEOUT,
+    *,
+    background: bool = False,
 ) -> ProviderUsage:
     checked_at = _now()
     if shutil.which(executable) is None:
@@ -482,9 +505,14 @@ def probe_codex(
                 },
             },
             {"method": "initialized", "params": {}},
-            {"id": 1, "method": "account/rateLimits/read", "params": None},
+            {
+                "id": 1,
+                "method": "account/rateLimits/read",
+                "params": {"excludeResetCreditDetails": True} if background else None,
+            },
         ),
         timeout,
+        retry_without_params=background,
     )
     if error is not None:
         return failed(CODEX_ID, CODEX_NAME, checked_at.isoformat(), error)
@@ -504,6 +532,7 @@ def probe_codex(
         checked_at,
         windows,
         banked_resets=parse_codex_banked_resets(result),
+        ordinary_usage_allowed=result.get("ordinaryUsageAllowed"),
     )
 
 
@@ -535,6 +564,37 @@ def _grok_error_message(error: str) -> str:
     return error
 
 
+def _run_grok_usage(executable: str, deadline: float) -> _IsolatedResult | None:
+    """Return None only when the CLI lacks the native plan command."""
+    with _probe_workspace() as workspace:
+        # Older builds have only a session-token command or interpret words as prompts.
+        # Confirm the plan flag with --help before issuing any non-help command.
+        help_result = _run_isolated_command(
+            [executable, "usage", "--help"],
+            cwd=workspace,
+            timeout=max(0, deadline - time.monotonic()),
+        )
+        if help_result.timed_out:
+            return help_result
+        if help_result.returncode != 0:
+            if "unrecognized subcommand 'usage'" in help_result.stderr:
+                return None
+            return help_result
+        help_text = help_result.stdout
+        if "Usage: grok usage " not in help_text or "--json" not in help_text:
+            return None
+        result = _run_isolated_command(
+            [executable, "usage", "--json"],
+            cwd=workspace,
+            timeout=max(0, deadline - time.monotonic()),
+        )
+        # Stable Linux 1.0.106 advertises the option but may lack the plan service.
+        # Authentication, network and payload errors must never trigger a second read.
+        if result.returncode and "can't show your plan's usage here yet" in result.stderr:
+            return None
+        return result
+
+
 def probe_grok(
     executable: str = PROVIDERS_BY_ID[GROK_ID].cli, timeout: float = DEFAULT_TIMEOUT
 ) -> ProviderUsage:
@@ -546,6 +606,30 @@ def probe_grok(
             checked_at.isoformat(),
             f"{PROVIDERS_BY_ID[GROK_ID].cli} CLI not found",
         )
+
+    deadline = time.monotonic() + timeout
+    try:
+        native = _run_grok_usage(executable, deadline)
+    except OSError as error:
+        return failed(GROK_ID, GROK_NAME, checked_at.isoformat(), str(error))
+
+    remaining = deadline - time.monotonic()
+    if remaining <= 0 or (native is not None and native.timed_out):
+        return failed(GROK_ID, GROK_NAME, checked_at.isoformat(), f"timed out after {timeout:g}s")
+    if native is not None:
+        if native.returncode != 0:
+            lines = native.stderr.strip().splitlines()
+            detail = lines[-1] if lines else f"grok usage exited with code {native.returncode}"
+            return failed(GROK_ID, GROK_NAME, checked_at.isoformat(), _grok_error_message(detail))
+        windows = parse_grok_usage(native.stdout)
+        if not windows:
+            return failed(
+                GROK_ID,
+                GROK_NAME,
+                checked_at.isoformat(),
+                "Incomplete Grok plan usage or unrecognized output format",
+            )
+        return build_provider(GROK_ID, GROK_NAME, "grokUsage", checked_at, windows)
 
     # `--no-leader` keeps the probe out of the shared leader process the interactive CLI
     # attaches to, so polling can never disturb a running Grok session. The exchange
@@ -561,7 +645,7 @@ def probe_grok(
             },
             {"jsonrpc": "2.0", "id": 1, "method": GROK_BILLING_METHOD, "params": {}},
         ),
-        timeout,
+        remaining,
     )
     if error is not None:
         return failed(GROK_ID, GROK_NAME, checked_at.isoformat(), _grok_error_message(error))
@@ -576,7 +660,7 @@ def _antigravity_error_message(error: str) -> str:
     """Turn Antigravity's auth prompt or error into the step that fixes it."""
     lowered = error.lower()
     if "authentication required" in lowered or "please sign in" in lowered:
-        return 'Signed out of the Antigravity CLI. Run "agy" in a terminal to sign back in.'
+        return 'Signed out of the Antigravity CLI. Run "agy login" or, on older versions, "agy".'
     return error
 
 
@@ -685,7 +769,9 @@ PROBES = {
 }
 
 
-def probe_all(provider_ids: list[str], timeout: float = DEFAULT_TIMEOUT) -> list[ProviderUsage]:
+def probe_all(
+    provider_ids: list[str], timeout: float = DEFAULT_TIMEOUT, *, background: bool = False
+) -> list[ProviderUsage]:
     """Probe the requested providers concurrently; one failure never blocks the others."""
     unique_ids = [pid for pid in dict.fromkeys(provider_ids) if pid in PROBES]
     results: dict[str, ProviderUsage] = {}
@@ -693,7 +779,8 @@ def probe_all(provider_ids: list[str], timeout: float = DEFAULT_TIMEOUT) -> list
 
     def run(provider_id: str) -> None:
         try:
-            results[provider_id] = PROBES[provider_id](timeout=timeout)
+            options = {"background": True} if background and provider_id == CODEX_ID else {}
+            results[provider_id] = PROBES[provider_id](timeout=timeout, **options)
         except Exception as error:  # a probe must never crash the widget
             results[provider_id] = failed(
                 provider_id,

@@ -4,6 +4,10 @@ var CONTRACT_VERSION = 1;
 var ELEVATED_PERCENT = 70;
 var CRITICAL_PERCENT = 85;
 var MARK_PREFIX = "aiusage-mark-";
+var REACHED_TYPES = [
+    "rate_limit_reached", "workspace_owner_credits_depleted", "workspace_member_credits_depleted",
+    "workspace_owner_usage_limit_reached", "workspace_member_usage_limit_reached"
+];
 
 // Canonical provider order and metadata shared with the helper and macOS app.
 var PROVIDERS = [
@@ -74,8 +78,45 @@ function needsAttention(providers) {
         return false;
     return providers.some(function(provider) {
         return !!(provider && provider.hasReading && !provider.stale
-            && usageLevel(provider.maxUsedPercent) === "critical");
+            && (usageLevel(provider.maxUsedPercent) === "critical"
+                || provider.ordinaryUsageAllowed === false
+                || (provider.windows && provider.windows.some(window => !!window.rateLimitReachedType))));
     });
+}
+
+// Keep a period's alert through restarts, outages and transient drops below the threshold.
+// Compare reset instants so a timezone change cannot turn one period into two.
+function usageAlerts(providers, now, savedHistory) {
+    const history = Object.create(null);
+    const alerts = [];
+    try {
+        const saved = JSON.parse(savedHistory);
+        if (saved && typeof saved === "object" && !Array.isArray(saved)) {
+            for (const key of Object.keys(saved)) {
+                if (Number.isFinite(saved[key]) && saved[key] > now)
+                    history[key] = saved[key];
+            }
+        }
+    } catch (error) {
+        // A corrupt setting only costs the record of past alerts.
+    }
+    for (const provider of providers) {
+        if (!provider.hasReading || provider.stale || provider.error != null)
+            continue;
+        for (const window of provider.windows) {
+            if (window.aheadOfPace !== true && usageLevel(window.usedPercent) !== "critical")
+                continue;
+            const reset = Date.parse(window.resetsAt);
+            if (!(reset > now))
+                continue;
+            const key = JSON.stringify([provider.id, window.label, reset]);
+            if (history[key] !== undefined)
+                continue;
+            history[key] = reset;
+            alerts.push({provider: provider, window: window});
+        }
+    }
+    return {alerts: alerts, history: JSON.stringify(history)};
 }
 
 function createRequests() {
@@ -169,8 +210,19 @@ function selectPrimaryWindow(windows, preferredLabel, preferredPercent) {
 }
 
 function currentProvider(provider, now, expiredError) {
-    if (!provider || !Array.isArray(provider.windows) || provider.windows.length === 0)
+    if (!provider || !Array.isArray(provider.windows))
         return provider;
+    // Both the popup and the tooltip use this view. A cached percentage can be useful
+    // after an outage, but past restrictions and pace are not current advice.
+    if (provider.stale || provider.error != null) {
+        provider = Object.assign({}, provider, {
+            stale: provider.hasReading,
+            ordinaryUsageAllowed: null,
+            windows: provider.windows.map(window => Object.assign({}, window, {
+                rateLimitReachedType: null, aheadOfPace: null
+            }))
+        });
+    }
     const current = provider.windows.filter(function(window) {
         return !hasWindowReset(window, now);
     });
@@ -192,7 +244,7 @@ function currentProvider(provider, now, expiredError) {
     return Object.assign({}, provider, {
         windows: current,
         hasReading: true,
-        stale: !!provider.stale || !!provider.error,
+        stale: !!provider.stale || provider.error != null,
         primaryLabel: primary ? primary.label : null,
         primaryUsedPercent: primary ? primary.usedPercent : null,
         maxUsedPercent: Math.max.apply(null, current.map(window => window.usedPercent))
@@ -207,14 +259,24 @@ function parsePayload(stdout) {
     return payload.providers.map(function(provider) {
         if (!provider || typeof provider.id !== "string" || provider.id.length === 0
                 || ids[provider.id] || !Array.isArray(provider.windows)
-                || (provider.error !== null && provider.error !== undefined
-                    && typeof provider.error !== "string")
+                || typeof provider.displayName !== "string" || typeof provider.checkedAt !== "string"
+                || typeof provider.stale !== "boolean"
+                || (provider.error != null && typeof provider.error !== "string")
+                || (provider.ordinaryUsageAllowed != null && typeof provider.ordinaryUsageAllowed !== "boolean")
                 || !validBankedResets(provider.bankedResets))
             throw new Error("Invalid provider response");
         ids[provider.id] = true;
         provider.windows.forEach(function(window) {
-            if (!window || typeof window.label !== "string" || !percent(window.usedPercent))
+            if (!window || typeof window.label !== "string" || !percent(window.usedPercent)
+                    || (window.windowDurationMins != null
+                        && (!Number.isInteger(window.windowDurationMins) || window.windowDurationMins < 0))
+                    || (window.resetsAt != null && typeof window.resetsAt !== "string")
+                    || (window.isPrimary != null && typeof window.isPrimary !== "boolean")
+                    || (window.aheadOfPace != null && typeof window.aheadOfPace !== "boolean")
+                    || (window.rateLimitReachedType != null && typeof window.rateLimitReachedType !== "string"))
                 throw new Error("Invalid usage window");
+            if (window.rateLimitReachedType != null && !REACHED_TYPES.includes(window.rateLimitReachedType))
+                window.rateLimitReachedType = null;
         });
         const hasReading = provider.windows.length > 0;
         if (hasReading && (!percent(provider.primaryUsedPercent)
@@ -223,12 +285,11 @@ function parsePayload(stdout) {
                         && window.usedPercent === provider.primaryUsedPercent;
                 })))
             throw new Error("Invalid primary reading");
-        if (!hasReading && provider.primaryUsedPercent !== null
-                && provider.primaryUsedPercent !== undefined)
+        if (!hasReading && (provider.primaryUsedPercent != null || provider.primaryLabel != null))
             throw new Error("Invalid primary reading");
         return Object.assign({}, provider, {
             hasReading: hasReading,
-            stale: hasReading && (!!provider.stale || !!provider.error),
+            stale: hasReading && (provider.stale || provider.error != null),
             maxUsedPercent: hasReading
                 ? Math.max.apply(null, provider.windows.map(window => window.usedPercent)) : null
         });

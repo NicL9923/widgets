@@ -23,14 +23,15 @@ and Antigravity subscription usage. Shared rules live in the root `AGENTS.md`.
 Every probe is free — no tokens, no model calls:
 
 - **Codex**: `codex app-server`, then the JSON-RPC method `account/rateLimits/read`.
-- **Claude**: `claude --print /usage --output-format json`, with MCP disabled and stdin
+  Background refreshes request just the banked reset count. Manual refreshes fetch details.
+  Keep `ordinaryUsageAllowed` independent of percentages and timestamps.
+- **Claude**: `claude --print /usage --no-session-persistence --output-format json`, with MCP disabled and stdin
   closed. When no windows parse, `claude auth status` distinguishes a signed-out CLI from a
   changed output format.
-- **Grok**: `grok agent --no-leader stdio`, then the ACP extension method `_x.ai/billing`.
-  The leading underscore is required — it is the protocol's namespace for unstable
-  methods, and `x.ai/billing` alone answers "Method not found". `--no-leader` keeps the
-  probe out of the shared leader process the interactive CLI attaches to, so polling can
-  never disturb a running session.
+- **Grok**: Check `grok usage --help` before running `grok usage --json` without a
+  session ID. Some builds only support session totals or lack the plan service. For those
+  builds use `grok agent --no-leader stdio` with the ACP extension `_x.ai/billing`.
+  Keep auth, transport, and parse errors visible. Never pass a prompt to Grok.
 - **Antigravity**: `agy --log-file /dev/null usage --json`, with stdin closed. `agy usage`
   (added in Antigravity CLI 1.5.22) queries quota without starting a conversation and emits
   structured `command.data.groups[].buckets[]` data. Placing `--log-file /dev/null` before
@@ -58,13 +59,15 @@ inside the vendors' own tools. Do not "simplify" this by reading credential file
   let the provider read as unavailable instead. Never substitute a default for a reading
   that did not arrive, and never derive a percentage from elapsed time in the window:
   Grok's pool is compute-weighted, so wall-clock tells you nothing about consumption.
-- **Every probe path cleans up after itself.** `claude --print` writes a session transcript
-  under `~/.claude/projects/<slugified-cwd>/` on every invocation. The probe runs in a
-  throwaway cwd and removes only directories that did not exist before it ran.
+- **Every probe path cleans up after itself.** Disable Claude session persistence.
+  Keep the throwaway cwd and guarded cleanup for CLIs that still write transcripts.
 - **One provider failing never blocks the other.** Probes run concurrently and each failure
   is captured into a `ProviderUsage` with an `error`, not raised.
 - **Distinguish "cached" from "stale".** A cache hit inside the TTL is current data. Only a
-  reading that was retried and failed to refresh gets the stale marker.
+  reading that failed to refresh gets the stale marker. Keep that provider due until
+  a successful refresh, even when the original reading is still within its TTL.
+- Keep `docs/usage.schema.json` and the Swift, Plasma and Python consumers aligned using
+  `tests/fixtures/contract_cases.json`. Only add sanitized CLI output to provider fixtures.
 - Read every bucket in the Codex `rateLimitsByLimitId` map, not just the default one.
   Model-specific limits (e.g. GPT-5.3-Codex-Spark) only appear there, and hiding them
   understates how close an account is to being cut off.

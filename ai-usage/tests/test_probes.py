@@ -228,7 +228,7 @@ sys.exit(1)
     assert reading.ok is False
     assert (
         reading.error
-        == 'Signed out of the Antigravity CLI. Run "agy" in a terminal to sign back in.'
+        == 'Signed out of the Antigravity CLI. Run "agy login" or, on older versions, "agy".'
     )
 
 
@@ -484,7 +484,10 @@ def test_cli_rejects_invalid_ttl_and_timeout(argv: list[str]) -> None:
 def test_cli_deduplicates_repeated_provider_flags(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    def fake_probe_all(ids: list[str], timeout: float = 25.0) -> list[ProviderUsage]:
+    def fake_probe_all(
+        ids: list[str], timeout: float = 25.0, *, background: bool
+    ) -> list[ProviderUsage]:
+        assert not background
         assert timeout > 0
         return [
             ProviderUsage(
@@ -503,3 +506,181 @@ def test_cli_deduplicates_repeated_provider_flags(
 
     assert code == 0
     assert [p["id"] for p in payload["providers"]] == ["codex"]
+
+
+def test_claude_usage_progress_without_saving_session(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude-config"))
+    monkeypatch.setattr(probes, "_now", lambda: datetime(2026, 12, 11, 23, tzinfo=UTC))
+    fake = fake_executable(
+        tmp_path,
+        "claude",
+        f"""import os, sys, pathlib
+assert sys.stdin.read() == ''
+assert sys.argv[1:3] == ['--print', '/usage']
+assert '--no-session-persistence' in sys.argv
+assert '--strict-mcp-config' in sys.argv
+assert os.environ['ENABLE_CLAUDEAI_MCP_SERVERS'] == 'false'
+print(pathlib.Path({str(FIXTURES / "claude_usage_progress.json")!r}).read_text())
+""",
+    )
+    reading = probe_claude(fake, timeout=3)
+    assert reading.ok, reading.error
+    assert [(w.label, w.used_percent) for w in reading.windows] == [
+        ("Weekly", 100),
+        ("Weekly (Fable)", 25),
+    ]
+    assert reading.windows[0].resets_at == "2026-12-15T01:00:00-05:00"
+
+
+GROK_HELP = """import sys
+if sys.argv[1:] == ['usage', '--help']:
+    print("Usage: grok usage [OPTIONS] [SESSION_ID] [TURN]")
+    print("  --json    Print the plan's usage limit as JSON")
+    sys.exit()
+"""
+
+
+def test_grok_native_without_agent(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(probes, "_now", lambda: datetime(2026, 12, 11, 23, tzinfo=UTC))
+    fake = fake_executable(
+        tmp_path,
+        "grok",
+        GROK_HELP
+        + f"""import pathlib
+assert sys.argv[1:] == ['usage', '--json']
+assert sys.stdin.read() == ''
+print(pathlib.Path({str(FIXTURES / "grok_usage.json")!r}).read_text())
+""",
+    )
+    reading = probes.probe_grok(fake, timeout=3)
+    assert reading.ok, reading.error
+    assert reading.source == "grokUsage"
+    assert len(reading.windows) == 1
+    week = reading.windows[0]
+    assert week.label == "Weekly"
+    assert week.used_percent == pytest.approx(7.6923076923)
+    assert datetime.fromisoformat(week.resets_at) == datetime(2026, 12, 15, 7, 8, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    "unsupported",
+    [
+        """import sys
+if sys.argv[1:] == ['usage', '--help']:
+    print('Usage: grok usage <SESSION_ID> [TURN]')
+    sys.exit()
+""",
+        """import sys
+if sys.argv[1:] == ['usage', '--help']:
+    sys.exit("error: unrecognized subcommand 'usage'")
+""",
+        GROK_HELP
+        + """if sys.argv[1:] == ['usage', '--json']:
+    sys.exit("Error: `grok usage` can't show your plan's usage here yet. "
+             "Run /usage inside grok instead.")
+""",
+    ],
+)
+def test_grok_legacy_or_unsupported_account_uses_isolated_acp(tmp_path: Path, unsupported: str):
+    fake = fake_executable(
+        tmp_path,
+        "grok",
+        unsupported
+        + """import json
+assert sys.argv[1:] == ['agent','--no-leader','stdio']
+assert json.loads(sys.stdin.readline())['method'] == 'initialize'
+request = json.loads(sys.stdin.readline())
+assert request['method'] == '_x.ai/billing'
+print(json.dumps({'id': request['id'], 'result': {'config': {'creditUsagePercent': 13}}}))
+""",
+    )
+    reading = probes.probe_grok(fake, timeout=3)
+    assert reading.ok, reading.error
+    assert reading.source == "grokAgentStdio"
+    assert reading.primary_window.used_percent == 13
+
+
+@pytest.mark.parametrize(
+    ("outcome", "reason"),
+    [
+        ("sys.exit('Authentication required')", "grok login"),
+        ("sys.exit('Backend unavailable')", "Backend unavailable"),
+        ("print('not json')", "format"),
+        ("print('{}')", "format"),
+        ("import time; time.sleep(60)", "timed out"),
+    ],
+)
+def test_grok_does_not_retry_other_failures(tmp_path: Path, outcome: str, reason: str):
+    marker = tmp_path / "tried-acp"
+    fake = fake_executable(
+        tmp_path,
+        "grok",
+        GROK_HELP
+        + f"""import pathlib
+if sys.argv[1:] != ['usage','--json']:
+    pathlib.Path({str(marker)!r}).touch()
+    sys.exit(2)
+{outcome}
+""",
+    )
+    reading = probes.probe_grok(fake, timeout=1)
+    assert not reading.ok
+    assert reason in reading.error
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize(
+    ("background", "rpc_error"), [(False, None), (True, None), (True, -32602), (True, -32000)]
+)
+def test_codex_background_skips_detail_fetch_and_only_retries_invalid_params(
+    tmp_path: Path, monkeypatch, background, rpc_error
+):
+    requests = tmp_path / "requests"
+    fake_executable(
+        tmp_path,
+        "codex",
+        f"""import sys, json
+assert sys.argv[1:] == ['app-server']
+for line in sys.stdin:
+    request=json.loads(line)
+    if request.get('method') != 'account/rateLimits/read':
+        continue
+    params=request.get('params')
+    with open({str(requests)!r}, "a") as log:
+        print(json.dumps(params),file=log)
+    if params and {rpc_error!r}:
+        response={{'error':{{'code':{rpc_error!r},'message':'server error'}}}}
+    else:
+        response={{'result':{{
+            'ordinaryUsageAllowed':False,
+            'rateLimits':{{'primary':{{'usedPercent':82}},'rateLimitReachedType':'rate_limit_reached'}},
+            'rateLimitResetCredits':{{'availableCount':2, 'credits':None}}
+        }}}}
+    print(json.dumps({{'id':request['id'],**response}}),flush=True)
+""",
+    )
+    monkeypatch.setenv("PATH", str(tmp_path))
+    (reading,) = probe_all(["codex"], timeout=3, background=background)
+    expected = [{"excludeResetCreditDetails": True}] if background else [None]
+    if rpc_error == -32602:
+        expected.append(None)
+    assert [json.loads(line) for line in requests.read_text().splitlines()] == expected
+    if rpc_error == -32000:
+        assert reading.error == "server error"
+        return
+    assert reading.ok
+    assert reading.ordinary_usage_allowed is False
+    assert reading.primary_window.rate_limit_reached_type == "rate_limit_reached"
+    assert reading.banked_resets.available_count == 2
+
+
+def test_grok_help_failure_does_not_attempt_billing(tmp_path: Path) -> None:
+    fake = fake_executable(
+        tmp_path,
+        "grok",
+        """import sys
+assert sys.argv[1:] == ['usage','--help']
+sys.exit('Configuration corrupt')
+""",
+    )
+    assert probes.probe_grok(fake, timeout=3).error == "Configuration corrupt"

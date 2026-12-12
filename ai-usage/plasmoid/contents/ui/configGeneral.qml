@@ -2,11 +2,13 @@ import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
+import "UsageState.js" as UsageState
 
 Kirigami.FormLayout {
     id: page
 
     property alias cfg_pollIntervalMinutes: pollInterval.value
+    property alias cfg_notifyOnUsage: notifyOnUsage.checked
     property alias cfg_showCodex: showCodex.checked
     property alias cfg_showClaude: showClaude.checked
     property alias cfg_showGrok: showGrok.checked
@@ -43,7 +45,7 @@ Kirigami.FormLayout {
         font: Kirigami.Theme.smallFont
         opacity: 0.7
         visible: showGrok.checked
-        text: i18n("Grok reports its weekly pool only once a period has some usage on it, so it can read as unavailable early in the week.")
+        text: i18n("Grok may omit usage at the start of a period. A missing reading appears as unavailable.")
     }
 
     Item {
@@ -57,6 +59,20 @@ Kirigami.FormLayout {
         to: 120
         textFromValue: (value) => i18np("%1 minute", "%1 minutes", value)
         valueFromText: (text) => parseInt(text, 10)
+    }
+
+    QQC2.CheckBox {
+        id: notifyOnUsage
+        Kirigami.FormData.label: i18n("Alerts:")
+        text: i18n("Notify about high or fast usage")
+    }
+
+    QQC2.Label {
+        Layout.fillWidth: true
+        Layout.maximumWidth: Kirigami.Units.gridUnit * 22
+        wrapMode: Text.WordWrap
+        font: Kirigami.Theme.smallFont
+        text: i18n("Get one alert per window when usage reaches %1% or runs ahead of pace. Requires a known reset time.", UsageState.CRITICAL_PERCENT)
     }
 
     QQC2.CheckBox {

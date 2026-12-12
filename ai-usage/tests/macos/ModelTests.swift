@@ -17,7 +17,48 @@ final class Recorder<Value>: @unchecked Sendable {
 
 @main
 struct ModelTests {
+    static func testAlerts() throws {
+        let now = parseTimestamp("2026-11-02T12:00:00Z")!
+        let payload = """
+        {"version":1,"providers":[{"id":"codex","displayName":"Codex","checkedAt":"2026-11-02T11:59:00Z",
+        "ordinaryUsageAllowed":false,"stale":false,"primaryLabel":"Session","primaryUsedPercent":42,
+        "windows":[{"label":"Session","usedPercent":42,"aheadOfPace":true,"resetsAt":"2026-11-02T13:00:00Z"},
+        {"label":"Weekly","usedPercent":85,"rateLimitReachedType":"workspace_member_usage_limit_reached",
+        "resetsAt":"2026-11-09T12:00:00Z"}]}]}
+        """
+        func batch(_ input: String, history: [String: Date] = [:]) throws -> UsageAlerts {
+            UsageAlerts(report: try UsageReport.decode(Data(input.utf8)), now: now, sent: history)
+        }
+        let provider = try UsageReport.decode(Data(payload.utf8)).providers[0]
+        precondition(provider.ordinaryUsageAllowed == false && provider.primary(at: now)?.warning == "Ahead of pace")
+        precondition(provider.secondaryWindows(at: now).first?.warning == "Member usage limit reached")
+        let first = try batch(payload)
+        precondition(first.lines.count == 2 && first.lines[0].contains("Session")
+                     && first.lines[1].contains("85%"), "Group primary and secondary warnings")
+        let repeatPoll = try batch(payload.replacingOccurrences(of: "13:00:00Z", with: "08:00:00-05:00"),
+                                   history: first.history)
+        precondition(repeatPoll.lines.isEmpty, "A time zone change is not a new period")
+        let next = try batch(payload.replacingOccurrences(of: "13:00:00Z", with: "18:00:00Z"),
+                             history: first.history)
+        precondition(next.lines.count == 1 && next.lines[0].contains("Session"),
+                     "Rearm only the window with a new reset")
+        for suppressed in [
+            payload.replacingOccurrences(of: "\"stale\":false", with: "\"stale\":true"),
+            payload.replacingOccurrences(of: "\"stale\":false", with: "\"stale\":false,\"error\":\"offline\""),
+            payload.replacingOccurrences(of: "2026-11-02T13:00:00Z", with: "2026-11-02T12:00:00Z")
+                .replacingOccurrences(of: "2026-11-09T12:00:00Z", with: "invalid"),
+            payload.replacingOccurrences(of: "\"resetsAt\"", with: "\"omitted\""),
+            payload.replacingOccurrences(of: "\"aheadOfPace\":true", with: "\"aheadOfPace\":false")
+                .replacingOccurrences(of: "85", with: "84.99")
+        ] {
+            let quiet = try batch(suppressed)
+            precondition(quiet.lines.isEmpty && quiet.history.isEmpty,
+                         "Ineligible readings should neither send nor suppress later alerts")
+        }
+    }
+
     @MainActor static func main() throws {
+        try testAlerts()
         let name = "ai-usage-model-test-" + UUID().uuidString
         let defaults = UserDefaults(suiteName: name)!
         defer { defaults.removePersistentDomain(forName: name) }
@@ -29,6 +70,7 @@ struct ModelTests {
             return report
         }
         let supported = UsageProvider.allIDs
+        precondition(!model.alertsEnabled, "Notifications require explicit opt-in")
         precondition(model.menuEntries(at: Date()).map(\.id) == supported,
                      "Show every supported provider by default")
         model.refresh()
@@ -77,7 +119,7 @@ struct ModelTests {
         precondition(UsageModel(startPolling: false, defaults: defaults).menuEntries(at: Date()).isEmpty,
                      "An empty saved selection retains the app's fallback menu bar button")
         let reading = try UsageReport.decode(Data("""
-        {"version":1,"providers":[{"id":"codex","displayName":"Codex","checkedAt":"","stale":false,"windows":[{"label":"Weekly","usedPercent":25}]}]}
+        {"version":1,"providers":[{"id":"codex","displayName":"Codex","checkedAt":"","stale":false,"primaryLabel":"Weekly","primaryUsedPercent":25,"windows":[{"label":"Weekly","usedPercent":25}]}]}
         """.utf8))
         let retryGate = DispatchSemaphore(value: 0)
         let attempts = Recorder<Void>()

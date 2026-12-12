@@ -1,6 +1,7 @@
 import AppKit
 import ServiceManagement
 import SwiftUI
+import UserNotifications
 
 struct UsageProvider: Identifiable {
     let id: String
@@ -42,6 +43,10 @@ final class UsageModel: ObservableObject {
     @Published var busy = false
     @Published var helperError: String?
     @Published var loginError: String?
+    @Published private(set) var alertsEnabled: Bool
+    @Published private(set) var alertError: String?
+    @Published private(set) var requestingAlerts = false
+    private var sendingAlerts = false
     // Preserve choices from the previous "Show in menu bar" settings menu.
     @Published private(set) var menuBarProviders: [String] {
         didSet { defaults.set(menuBarProviders, forKey: "providers") }
@@ -57,6 +62,7 @@ final class UsageModel: ObservableObject {
              try readUsage(resources: $0, providers: $1, refresh: $2)
          }) {
         self.defaults = defaults
+        alertsEnabled = defaults.bool(forKey: "usageAlerts")
         self.reader = reader
         let saved = defaults.stringArray(forKey: "providers") ?? UsageProvider.allIDs
         menuBarProviders = UsageProvider.all.map(\.id).filter { saved.contains($0) }
@@ -106,6 +112,7 @@ final class UsageModel: ObservableObject {
                 case .success(let report):
                     self.report = report
                     self.helperError = nil
+                    self.notifyIfNeeded(report)
                 case .failure(let error): self.helperError = error.localizedDescription
                 }
                 if self.queuedForcedRefresh {
@@ -113,6 +120,47 @@ final class UsageModel: ObservableObject {
                     self.refresh(force: true)
                 }
             }
+        }
+    }
+
+    func setAlerts(_ enabled: Bool) {
+        guard !requestingAlerts else { return }
+        alertError = nil
+        if !enabled {
+            alertsEnabled = false
+            defaults.set(false, forKey: "usageAlerts")
+            return
+        }
+        requestingAlerts = true
+        Task {
+            defer { requestingAlerts = false }
+            do {
+                let center = UNUserNotificationCenter.current()
+                alertsEnabled = try await center.requestAuthorization(options: [.alert])
+                defaults.set(alertsEnabled, forKey: "usageAlerts")
+                if !alertsEnabled {
+                    alertError = "Allow AI Usage in System Settings > Notifications."
+                } else {
+                    refresh()
+                }
+            } catch { alertError = error.localizedDescription }
+        }
+    }
+
+    private func notifyIfNeeded(_ report: UsageReport) {
+        guard alertsEnabled, !sendingAlerts else { return }
+        let sent = defaults.dictionary(forKey: "usageAlertHistory") as? [String: Date] ?? [:]
+        let batch = UsageAlerts(report: report, now: Date(), sent: sent)
+        guard !batch.lines.isEmpty else { return }
+        sendingAlerts = true
+        Task {
+            defer { sendingAlerts = false }
+            guard alertsEnabled else { return }
+            do {
+                try await batch.deliver()
+                defaults.set(batch.history, forKey: "usageAlertHistory")
+                alertError = nil
+            } catch { alertError = error.localizedDescription }
         }
     }
 
