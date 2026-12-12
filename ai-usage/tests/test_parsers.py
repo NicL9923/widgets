@@ -662,10 +662,10 @@ class TestGrokParsing:
         assert len(windows) == 1
         assert windows[0].label == "On-demand credits"
         assert windows[0].used_percent == 40.0
-        # Nothing else reported, so it is what the panel ring shows.
+        assert not windows[0].is_weekly_summary
         assert windows[0].is_primary is True
 
-    def test_included_pool_outranks_on_demand_for_the_ring(self) -> None:
+    def test_included_pool_outranks_on_demand_for_primary_window(self) -> None:
         windows = parse_grok_billing(
             grok_billing(
                 creditUsagePercent=12,
@@ -835,9 +835,9 @@ class TestAntigravityParsing:
         windows = parse_antigravity_usage(raw)
 
         assert [w.label for w in windows] == [
-            "Session (Gemini Models)",
+            "5h (Gemini Models)",
             "Weekly (Gemini Models)",
-            "Session (Claude and GPT models)",
+            "5h (Claude and GPT models)",
             "Weekly (Claude and GPT models)",
         ]
         assert [w.used_percent for w in windows] == pytest.approx(
@@ -866,7 +866,7 @@ class TestAntigravityParsing:
         assert provider.ok
         assert len(provider.windows) == 4
         assert provider.primary_window is not None
-        assert provider.primary_window.label == "Session (Gemini Models)"
+        assert provider.primary_window.label == "5h (Gemini Models)"
 
     def test_primary_window_picks_most_consumed_shortest_window(self) -> None:
         raw = antigravity_envelope(
@@ -896,7 +896,7 @@ class TestAntigravityParsing:
             windows,
         )
         assert provider.primary_window is not None
-        assert provider.primary_window.label == "Session (Claude and GPT models)"
+        assert provider.primary_window.label == "5h (Claude and GPT models)"
         assert provider.primary_window.used_percent == pytest.approx(80.0)
 
     def test_real_past_reset_is_preserved_so_finished_windows_drop(self) -> None:
@@ -1139,3 +1139,33 @@ def test_default_codex_reason_only_fills_missing_field_in_matching_bucket() -> N
     response["rateLimitsByLimitId"]["codex"]["rateLimitReachedType"] = None
     windows = parse_codex_rate_limits(response)
     assert [w.rate_limit_reached_type for w in windows] == [None, None]
+
+
+def test_only_account_weeklies_are_menu_candidates():
+    claude = parse_claude_usage(
+        (FIXTURES / "claude_usage_at.json").read_text(), FIXTURE_PROBED_AT["claude_usage_at.json"]
+    )
+    codex = parse_codex_rate_limits(json.loads((FIXTURES / "codex_rate_limits.json").read_text()))
+    grok = parse_grok_usage((FIXTURES / "grok_usage.json").read_text())
+    legacy = parse_grok_billing(json.loads((FIXTURES / "grok_billing.json").read_text()))
+    for windows in (claude, codex, grok, legacy):
+        assert [w.label for w in windows if w.to_dict()["isWeeklySummary"]] == ["Weekly"]
+
+    agy = parse_antigravity_usage((FIXTURES / "antigravity_usage.json").read_text())
+    assert [w.label for w in agy if w.to_dict()["isWeeklySummary"]] == [
+        "Weekly (Gemini Models)",
+        "Weekly (Claude and GPT models)",
+    ]
+
+
+def test_weekly_summary_never_substitutes_another_period_or_model(checked_at):
+    claude = parse_claude_usage(
+        envelope(claude_line("week (Fable)", "95", "Aug 11, 1am")), checked_at
+    )
+    codex = parse_codex_rate_limits(
+        {"rateLimits": {"primary": {"windowDurationMins": 43200, "usedPercent": 15}}}
+    )
+    grok = parse_grok_usage(json.dumps({"status": "ok", "period": "monthly", "usedPercent": 98}))
+    for windows in (claude, codex, grok):
+        assert len(windows) == 1
+        assert windows[0].to_dict()["isWeeklySummary"] is False

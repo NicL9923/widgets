@@ -4,6 +4,7 @@ import org.kde.kirigami as Kirigami
 import org.kde.plasma.components as PlasmaComponents
 import org.kde.plasma.extras as PlasmaExtras
 import org.kde.plasma.plasmoid
+import "UsageState.js" as UsageState
 
 PlasmaExtras.Representation {
     id: full
@@ -111,8 +112,8 @@ PlasmaExtras.Representation {
                         }
 
                         PlasmaComponents.Switch {
-                            text: i18n("Show in panel")
-                            Accessible.name: i18n("Show in panel (%1)", providerCard.modelData.displayName)
+                            text: i18n("Show weekly in panel")
+                            Accessible.name: i18n("Show weekly in panel (%1)", providerCard.modelData.displayName)
                             checked: Plasmoid.configuration[providerCard.modelData.panelKey]
                             onToggled: Plasmoid.configuration[providerCard.modelData.panelKey] = checked
                         }
@@ -237,7 +238,7 @@ PlasmaExtras.Representation {
                                 }
 
                                 PlasmaComponents.Label {
-                                    text: i18n("%1% used", Math.round(modelData.usedPercent))
+                                    text: i18n("%1% left", Math.round(UsageState.remainingPercent(modelData.usedPercent)))
                                     color: root.usageColor(modelData.usedPercent)
                                 }
                             }
@@ -246,7 +247,7 @@ PlasmaExtras.Representation {
                                 Layout.fillWidth: true
                                 from: 0
                                 to: 100
-                                value: modelData.usedPercent
+                                value: UsageState.remainingPercent(modelData.usedPercent)
 
                                 Accessible.role: Accessible.ProgressBar
                                 Accessible.name: modelData.label

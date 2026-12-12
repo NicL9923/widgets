@@ -151,6 +151,20 @@ function percent(value) {
     return typeof value === "number" && isFinite(value) && value >= 0 && value <= 100;
 }
 
+function remainingPercent(usedPercent) {
+    return percent(usedPercent) ? 100 - usedPercent : null;
+}
+
+// currentProvider has already removed expired windows. A provider may report
+// multiple weekly pools, so show whichever has the least capacity left.
+function weeklySummary(windows) {
+    return windows.reduce(function(best, window) {
+        if (window.isWeeklySummary === true && (!best || window.usedPercent > best.usedPercent))
+            return window;
+        return best;
+    }, null);
+}
+
 function validBankedResets(banked) {
     if (banked === null || banked === undefined)
         return true;
@@ -273,6 +287,9 @@ function parsePayload(stdout) {
                         && (!Number.isInteger(window.windowDurationMins) || window.windowDurationMins < 0))
                     || (window.resetsAt != null && typeof window.resetsAt !== "string")
                     || (window.isPrimary != null && typeof window.isPrimary !== "boolean")
+                    || (window.isWeeklySummary != null && typeof window.isWeeklySummary !== "boolean")
+                    || (window.isWeeklySummary === true && window.windowDurationMins != null
+                        && window.windowDurationMins !== 10080)
                     || (window.aheadOfPace != null && typeof window.aheadOfPace !== "boolean")
                     || (window.rateLimitReachedType != null && typeof window.rateLimitReachedType !== "string"))
                 throw new Error("Invalid usage window");

@@ -1,6 +1,6 @@
 [project]
 name = "ai-usage-widget"
-version = "0.2.0"
+version = "0.3.0"
 description = "Claude Code, Codex, Grok, and Antigravity subscription usage for KDE Plasma and the macOS menu bar"
 readme = "README.md"
 requires-python = ">=3.11"

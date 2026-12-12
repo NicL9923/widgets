@@ -235,6 +235,7 @@ def test_stale_reading_serializes_with_its_refresh_error() -> None:
                 "windowDurationMins": None,
                 "resetsAt": None,
                 "isPrimary": True,
+                "isWeeklySummary": False,
             }
         ],
         "bankedResets": None,
@@ -253,7 +254,7 @@ def test_plain_output_keeps_stale_windows_and_refresh_error() -> None:
     )
 
     assert render_plain([stale]) == (
-        "Codex (stale):\n  Refresh failed: offline\n  Session                       27.0% used"
+        "Codex (stale):\n  Refresh failed: offline\n  Session                       73.0% left"
     )
 
 
@@ -645,7 +646,46 @@ def test_plain_output_distinguishes_blocked_access_from_pacing() -> None:
     assert "rate limit reached" in output
     assert "ahead of pace" in output
     stale_output = render_plain([current.as_stale()])
-    assert "60.0% used" in stale_output
+    assert "40.0% left" in stale_output
     assert "ahead of pace" not in stale_output
     assert "Included usage unavailable" not in stale_output
     assert "rate limit reached" not in stale_output
+
+
+def test_weekly_indicator_survives_cache_and_plain_output_keeps_real_zero():
+    week = UsageWindow("Weekly", 100, 10080, is_weekly_summary=True)
+    session = UsageWindow("5h", 0, 300)
+    reading = windowed("antigravity", NOW, session, week)
+    cache.save({"antigravity": reading})
+    saved = cache.load()["antigravity"]
+    assert saved.windows == (session, week)
+    assert [w["usedPercent"] for w in saved.to_dict()["windows"]] == [0, 100]
+    assert [w["isWeeklySummary"] for w in saved.to_dict()["windows"]] == [False, True]
+    assert [line.split() for line in render_plain([saved]).splitlines()[1:]] == [
+        ["5h", "100.0%", "left"],
+        ["Weekly", "0.0%", "left"],
+    ]
+
+
+def test_old_cache_reprobes_to_identify_weekly_windows():
+    old = usage("codex", 12, NOW).to_dict()
+    old["windows"][0].pop("isWeeklySummary", None)
+    cache.cache_dir().mkdir(parents=True, exist_ok=True)
+    cache.cache_path().write_text(json.dumps({"version": 1, "providers": {"codex": old}}))
+    weekly = UsageWindow("Weekly", 60, 10080, is_weekly_summary=True)
+    fresh = windowed("codex", NOW, weekly)
+    probe = Recorder(fresh)
+    assert cache.resolve(["codex"], NOW, probe) == [fresh]
+    assert probe.calls == [["codex"]]
+
+
+@pytest.mark.parametrize("flag,duration", [("yes", 10080), (True, 300)])
+def test_invalid_weekly_metadata_does_not_hide_other_cached_providers(flag, duration):
+    entry = usage("codex", 42, NOW).to_dict()
+    entry["windows"][0].update(isWeeklySummary=flag, windowDurationMins=duration)
+    other = usage("claude", 24, NOW)
+    cache.cache_dir().mkdir(parents=True, exist_ok=True)
+    cache.cache_path().write_text(
+        json.dumps({"version": 1, "providers": {"codex": entry, "claude": other.to_dict()}})
+    )
+    assert cache.load() == {"claude": other}

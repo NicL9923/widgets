@@ -73,7 +73,7 @@ func menuBarImage(for entries: [MenuEntry]) -> NSImage {
     let image = NSImage(size: NSSize(width: width, height: Metrics.height), flipped: false) { _ in
         var x: CGFloat = 0
         for (index, entry) in entries.enumerated() {
-            let alpha: CGFloat = entry.usedPercent == nil || entry.stale ? 0.6 : 1
+            let alpha: CGFloat = entry.weekly == nil || entry.stale ? 0.6 : 1
             let label = NSColor.labelColor.withAlphaComponent(alpha)
             let ringRect = NSRect(x: x, y: (Metrics.height - Metrics.ring) / 2,
                                   width: Metrics.ring, height: Metrics.ring)
@@ -85,13 +85,13 @@ func menuBarImage(for entries: [MenuEntry]) -> NSImage {
             NSColor.labelColor.withAlphaComponent(0.22 * alpha).setStroke()
             track.stroke()
 
-            if let used = entry.usedPercent, used > 0 {
+            if let weekly = entry.weekly, weekly.remainingPercent > 0 {
                 let arc = NSBezierPath()
                 arc.appendArc(withCenter: center, radius: radius, startAngle: 90,
-                              endAngle: 90 - 360 * CGFloat(min(used, 100)) / 100, clockwise: true)
+                              endAngle: 90 - 360 * CGFloat(weekly.remainingPercent) / 100, clockwise: true)
                 arc.lineWidth = Metrics.stroke
                 arc.lineCapStyle = .round
-                menuBarColor(UsageLevel(used)).withAlphaComponent(alpha).setStroke()
+                menuBarColor(UsageLevel(weekly.usedPercent)).withAlphaComponent(alpha).setStroke()
                 arc.stroke()
             }
 
@@ -101,7 +101,7 @@ func menuBarImage(for entries: [MenuEntry]) -> NSImage {
 
             let text = NSAttributedString(string: entry.percentText, attributes: [
                 .font: font,
-                .foregroundColor: entry.usedPercent.map { menuBarColor(UsageLevel($0)) }?
+                .foregroundColor: entry.weekly.map { menuBarColor(UsageLevel($0.usedPercent)) }?
                     .withAlphaComponent(alpha) ?? label,
             ])
             let size = text.size()

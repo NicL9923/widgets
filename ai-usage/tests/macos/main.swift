@@ -11,8 +11,8 @@ let payload = """
 require(parseTimestamp("not a timestamp") == nil, "Reject invalid timestamps")
 let report = try UsageReport.decode(Data(payload.utf8))
 let provider = report.providers[0]
-require(provider.primary(at: now)?.usedPercent == 25 && provider.nearLimit(at: now),
-        "Flag high secondary limits without changing the primary")
+require(provider.primary(at: now)?.usedPercent == 25 && provider.weekly(at: now) == nil,
+        "Keep the legacy panel primary without guessing a weekly menu reading")
 require(provider.bankedResets?.availableCount == 1, "Keep banked reset details")
 require(parseTimestamp(provider.checkedAt) != nil, "Decode Python microsecond timestamps")
 require(provider.currentWindows(at: parseTimestamp("2026-11-02T13:00:00Z")!).count == 1,
@@ -51,7 +51,7 @@ let emptyPayload = """
 {"version":1,"providers":[{"id":"grok","displayName":"Grok","checkedAt":"","stale":false,"error":"No usage yet","windows":[]}]}
 """
 let empty = try UsageReport.decode(Data(emptyPayload.utf8))
-require(empty.providers[0].primary(at: now) == nil && !empty.providers[0].nearLimit(at: now),
+require(empty.providers[0].primary(at: now) == nil && empty.providers[0].weekly(at: now) == nil,
         "Absent never means zero")
 let duplicateWithPrimary = try UsageReport.decode(Data("""
 {"version":1,"providers":[{"id":"codex","displayName":"Codex","checkedAt":"","stale":false,"primaryLabel":"Session","primaryUsedPercent":90,"windows":[{"label":"Session","usedPercent":25},{"label":"Session","usedPercent":90}]}]}

@@ -36,8 +36,8 @@ struct ModelTests {
         precondition(!provider.includedUsageBlocked(at: parseTimestamp("2026-11-09T12:00:00Z")!),
                      "Do not carry a previous period's restriction past its reset")
         let first = try batch(payload)
-        precondition(first.lines.count == 2 && first.lines[0].contains("Session")
-                     && first.lines[1].contains("85%"), "Group primary and secondary warnings")
+        precondition(first.lines.count == 2 && first.lines[0].contains("Session · 58% left, ahead of pace")
+                     && first.lines[1].contains("Weekly · 15% left"), "Group primary and secondary warnings")
         let repeatPoll = try batch(payload.replacingOccurrences(of: "13:00:00Z", with: "08:00:00-05:00"),
                                    history: first.history)
         precondition(repeatPoll.lines.isEmpty, "A time zone change is not a new period")
@@ -60,6 +60,45 @@ struct ModelTests {
         }
     }
 
+    @MainActor static func testWeeklyMenu(_ model: UsageModel) throws {
+        let now = parseTimestamp("2026-11-02T12:00:00Z")!
+        model.report = try UsageReport.decode(Data("""
+        {"version":1,"providers":[
+          {"id":"codex","displayName":"Codex","checkedAt":"","stale":false,
+           "primaryLabel":"Weekly","primaryUsedPercent":100,"windows":[
+            {"label":"Weekly","usedPercent":100,"isWeeklySummary":true}]},
+          {"id":"claude","displayName":"Claude Code","checkedAt":"","stale":false,
+           "primaryLabel":"Session","primaryUsedPercent":90,"windows":[
+            {"label":"Session","usedPercent":90,"isPrimary":true},
+            {"label":"Weekly","usedPercent":0,"isWeeklySummary":true},
+            {"label":"Weekly (Fable)","usedPercent":98,"windowDurationMins":10080,"isWeeklySummary":false}]},
+          {"id":"grok","displayName":"Grok","checkedAt":"","stale":false,
+           "primaryLabel":"Weekly","primaryUsedPercent":30,"windows":[
+            {"label":"Weekly","usedPercent":30,"windowDurationMins":10080}]},
+          {"id":"antigravity","displayName":"Antigravity","checkedAt":"","stale":true,
+           "primaryLabel":"5h","primaryUsedPercent":99,"windows":[
+            {"label":"5h","usedPercent":99,"windowDurationMins":300},
+            {"label":"Weekly (A)","usedPercent":100,"isWeeklySummary":true,"resetsAt":"2026-11-02T12:00:00Z"},
+            {"label":"Weekly (B)","usedPercent":10,"isWeeklySummary":true,"resetsAt":"2026-11-02T14:00:00Z"},
+            {"label":"Weekly (C)","usedPercent":77.5,"isWeeklySummary":true,"resetsAt":"2026-11-02T13:00:00Z"}]}
+        ]}
+        """.utf8))
+        let entries = model.menuEntries(at: now)
+        precondition(entries.map(\.percentText) == ["0%", "100%", "–", "23%"],
+                     "Use the least remaining active weekly summary, never infer one from a label or duration")
+        precondition(entries[1].spokenSummary.contains("100 percent left") && !entries[1].spokenSummary.contains("limit"),
+                     "A secondary warning must not change the weekly VoiceOver summary")
+        precondition(entries[3].spokenSummary.contains("23 percent left") && entries[3].spokenSummary.contains("last reading"))
+        let claude = model.report!.providers[1]
+        precondition(claude.primary(at: now)?.label == "Weekly"
+                     && claude.secondaryWindows(at: now).map(\.label) == ["Session", "Weekly (Fable)"])
+        let ag = model.report!.providers[3]
+        precondition(ag.secondaryWindows(at: now).map(\.label) == ["5h", "Weekly (B)"])
+        let reset = parseTimestamp("2026-11-02T14:00:00Z")!
+        precondition(model.menuEntries(at: reset)[3].percentText == "–" && ag.primary(at: reset)?.label == "5h",
+                     "When all weekly limits expire the panel keeps the 5h window and the menu shows a dash")
+    }
+
     @MainActor static func main() throws {
         try testAlerts()
         let name = "ai-usage-model-test-" + UUID().uuidString
@@ -72,6 +111,7 @@ struct ModelTests {
             if calls.append((ids, force)) == 1 { _ = gate.wait(timeout: .now() + 3) }
             return report
         }
+        try testWeeklyMenu(model)
         let supported = UsageProvider.allIDs
         precondition(!model.alertsEnabled, "Notifications require explicit opt-in")
         precondition(model.menuEntries(at: Date()).map(\.id) == supported,
@@ -122,7 +162,7 @@ struct ModelTests {
         precondition(UsageModel(startPolling: false, defaults: defaults).menuEntries(at: Date()).isEmpty,
                      "An empty saved selection retains the app's fallback menu bar button")
         let reading = try UsageReport.decode(Data("""
-        {"version":1,"providers":[{"id":"codex","displayName":"Codex","checkedAt":"","stale":false,"primaryLabel":"Weekly","primaryUsedPercent":25,"windows":[{"label":"Weekly","usedPercent":25}]}]}
+        {"version":1,"providers":[{"id":"codex","displayName":"Codex","checkedAt":"","stale":false,"primaryLabel":"Weekly","primaryUsedPercent":25,"windows":[{"label":"Weekly","usedPercent":25,"isWeeklySummary":true}]}]}
         """.utf8))
         let retryGate = DispatchSemaphore(value: 0)
         let attempts = Recorder<Void>()
@@ -149,7 +189,7 @@ struct ModelTests {
         }
         precondition(!retryModel.busy && retryModel.helperError == nil)
         let fresh = retryModel.menuEntries(at: Date())[0]
-        precondition(!fresh.stale && fresh.percentText == "25%", "Clear stale only after success")
+        precondition(!fresh.stale && fresh.percentText == "75%", "Clear stale only after success")
         print("macOS refresh scheduling tests passed")
     }
 }

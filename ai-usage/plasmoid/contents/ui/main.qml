@@ -125,7 +125,7 @@ PlasmoidItem {
 
     function windowSummary(window) {
         const warning = windowWarning(window);
-        return i18n("%1: %2% used", window.label, Math.round(window.usedPercent))
+        return i18n("%1: %2% left", window.label, Math.round(UsageState.remainingPercent(window.usedPercent)))
             + (warning ? " · " + warning : "");
     }
 
@@ -135,7 +135,8 @@ PlasmoidItem {
             return !root.loaded ? i18n("%1: loading", provider.displayName)
                 : i18n("%1: unavailable. %2", provider.displayName, provider.error || "") + access;
         const summary = provider.windows.map(window => root.windowSummary(window)).join("\n");
-        return provider.displayName + access + "\n" + summary + "\n" + updatedText(provider)
+        const weekly = UsageState.weeklySummary(provider.windows) ? "" : "\n" + i18n("Weekly limit unavailable");
+        return provider.displayName + access + weekly + "\n" + summary + "\n" + updatedText(provider)
             + (provider.error ? "\n" + provider.error : "");
     }
 

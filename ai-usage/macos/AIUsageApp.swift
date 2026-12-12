@@ -189,12 +189,11 @@ final class UsageModel: ObservableObject {
     func menuEntries(at date: Date) -> [MenuEntry] {
         UsageProvider.all.filter { menuBarProviders.contains($0.id) }.map { option in
             let provider = report?.providers.first { $0.id == option.id }
-            let primary = provider?.primary(at: date)
+            let weekly = provider?.weekly(at: date)
             return MenuEntry(
-                id: option.id, name: option.name, usedPercent: primary?.usedPercent,
-                nearLimit: provider?.nearLimit(at: date) == true,
+                id: option.id, name: option.name, weekly: weekly,
                 // A failed refresh leaves the previous reading on screen; say so.
-                stale: provider?.isStale(at: date, helperFailed: helperError != nil) == true,
+                stale: weekly != nil && provider?.isStale(at: date, helperFailed: helperError != nil) == true,
                 pending: provider == nil && busy
             )
         }
@@ -210,20 +209,18 @@ final class UsageModel: ObservableObject {
 struct MenuEntry: Equatable {
     let id: String
     let name: String
-    let usedPercent: Double?
-    let nearLimit: Bool
+    let weekly: UsageWindow?
     let stale: Bool
     let pending: Bool
 
     var percentText: String {
-        if let usedPercent { return "\(Int(usedPercent.rounded()))%" }
-        return pending ? "…" : "–"
+        weekly?.percentText ?? (pending ? "…" : "–")
     }
 
     var spokenSummary: String {
-        guard let usedPercent else { return "\(name) " + (pending ? "loading" : "unavailable") }
-        return "\(name) \(Int(usedPercent.rounded())) percent used"
-            + (nearLimit ? ", a limit is at or above \(Int(UsageLevel.criticalThreshold)) percent" : "")
+        guard let weekly else { return "\(name) " + (pending ? "loading" : "unavailable") }
+        return "\(name) weekly, \(Int(weekly.remainingPercent.rounded())) percent left"
+            + (UsageLevel(weekly.usedPercent) == .critical ? ", near limit" : "")
             + (stale ? ", last reading" : "")
     }
 }

@@ -68,6 +68,10 @@ inside the vendors' own tools. Do not "simplify" this by reading credential file
   a successful refresh, even when the original reading is still within its TTL.
 - Keep `docs/usage.schema.json` and the Swift, Plasma and Python consumers aligned using
   `tests/fixtures/contract_cases.json`. Only add sanitized CLI output to provider fixtures.
+- Display quota left. Keep JSON percentages and alert thresholds in units consumed.
+  Only current windows with `isWeeklySummary: true` qualify for a compact ring.
+  Choose the least remaining quota across Antigravity groups. Never substitute a
+  model-specific week, a short window, or a spending cap for the account week.
 - Read every bucket in the Codex `rateLimitsByLimitId` map, not just the default one.
   Model-specific limits (e.g. GPT-5.3-Codex-Spark) only appear there, and hiding them
   understates how close an account is to being cut off.

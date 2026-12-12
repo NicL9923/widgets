@@ -72,7 +72,7 @@ Kirigami.FormLayout {
         Layout.maximumWidth: Kirigami.Units.gridUnit * 22
         wrapMode: Text.WordWrap
         font: Kirigami.Theme.smallFont
-        text: i18n("Get one alert per window when usage reaches %1% or runs ahead of pace. Requires a known reset time.", UsageState.CRITICAL_PERCENT)
+        text: i18n("Get one alert per window when %1% or less is left or usage runs ahead of pace. Requires a known reset time.", UsageState.remainingPercent(UsageState.CRITICAL_PERCENT))
     }
 
     QQC2.CheckBox {
@@ -83,7 +83,7 @@ Kirigami.FormLayout {
 
     QQC2.CheckBox {
         id: showProviderLabels
-        text: i18n("Show provider names next to percentages")
+        text: i18n("Show provider names next to weekly percentages")
     }
 
     Item {

@@ -205,9 +205,9 @@ sys.stdout.write({fixture!r})
     assert reading.ok is True
     assert reading.source == "agyUsage"
     assert [w.label for w in reading.windows] == [
-        "Session (Gemini Models)",
+        "5h (Gemini Models)",
         "Weekly (Gemini Models)",
-        "Session (Claude and GPT models)",
+        "5h (Claude and GPT models)",
         "Weekly (Claude and GPT models)",
     ]
 

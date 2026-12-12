@@ -18,7 +18,7 @@ struct UsageAlerts {
                 guard history[key] == nil else { continue }
                 history[key] = reset
                 let pace = window.aheadOfPace == true ? ", ahead of pace" : ""
-                lines.append("\(provider.displayName) · \(window.label) · \(Int(window.usedPercent.rounded()))% used\(pace)")
+                lines.append("\(provider.displayName) · \(window.label) · \(window.leftText)\(pace)")
             }
         }
     }
