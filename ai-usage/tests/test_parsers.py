@@ -283,6 +283,12 @@ class TestClaudeParsing:
                 "  Current week (Fable): 47.5%",
                 id="indented-window-line",
             ),
+            pytest.param(
+                "claude_usage.json",
+                "Current week (Fable)",
+                "Current week (   )",
+                id="blank-model-suffix",
+            ),
         ],
     )
     def test_one_unparseable_window_fails_the_whole_reading(

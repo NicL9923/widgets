@@ -202,6 +202,8 @@ def parse_claude_usage(output: str, checked_at: datetime) -> tuple[UsageWindow, 
             return ()
         suffix_match = re.search(r"\(([^)]+)\)", raw_label)
         suffix = suffix_match.group(1).strip() if suffix_match else None
+        if suffix == "":
+            return ()
         duration_mins = SESSION_WINDOW_MINS if is_session else WEEKLY_WINDOW_MINS
         try:
             resets_at = _parse_claude_reset(

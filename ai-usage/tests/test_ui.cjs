@@ -297,6 +297,16 @@ test('alerts group eligible windows and remember the same reset across polls, ti
     assert.equal(state.usageAlerts([], Date.parse(weekly.resetsAt), renewed.history).history, '{}');
 });
 
+test('renaming Antigravity sessions to 5h preserves alerts per group and reset', () => {
+    const now = Date.parse('2026-11-02T12:00:00Z');
+    const reading = label => parse([{...provider([{label, usedPercent: 90, windowDurationMins: 300,
+        resetsAt: '2026-11-02T15:00:00Z'}]), id: 'antigravity'}]);
+    const first = state.usageAlerts(reading('Session (Gemini)'), now, '');
+    assert.equal(first.alerts.length, 1);
+    assert.equal(state.usageAlerts(reading('5h (Gemini)'), now, first.history).alerts.length, 0);
+    assert.equal(state.usageAlerts(reading('5h (Claude and GPT)'), now, first.history).alerts.length, 1);
+});
+
 test('alerts require fresh provider readings, a future reset and either critical usage or fast consumption', () => {
     const now = Date.parse('2026-11-02T12:00:00Z');
     const future = {label: 'Session', usedPercent: 90, resetsAt: '2026-11-02T12:01:00Z'};

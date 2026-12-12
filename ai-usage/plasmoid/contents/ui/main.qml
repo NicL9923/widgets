@@ -129,14 +129,16 @@ PlasmoidItem {
             + (warning ? " · " + warning : "");
     }
 
-    function providerSummary(provider) {
+    function providerSummary(provider, weeklyOnly = false) {
         const access = provider.ordinaryUsageAllowed === false ? "\n" + i18n("Included usage unavailable") : "";
         if (!provider.hasReading)
             return !root.loaded ? i18n("%1: loading", provider.displayName)
                 : i18n("%1: unavailable. %2", provider.displayName, provider.error || "") + access;
-        const summary = provider.windows.map(window => root.windowSummary(window)).join("\n");
-        const weekly = UsageState.weeklySummary(provider.windows) ? "" : "\n" + i18n("Weekly limit unavailable");
-        return provider.displayName + access + weekly + "\n" + summary + "\n" + updatedText(provider)
+        const weekly = UsageState.weeklySummary(provider.windows);
+        const summary = weeklyOnly
+            ? (weekly ? root.windowSummary(weekly) : i18n("Weekly limit unavailable"))
+            : provider.windows.map(window => root.windowSummary(window)).join("\n");
+        return provider.displayName + access + "\n" + summary + "\n" + updatedText(provider)
             + (provider.error ? "\n" + provider.error : "");
     }
 
@@ -277,7 +279,7 @@ PlasmoidItem {
             return root.helperError;
         if (root.panelProviders.length === 0)
             return i18n("No providers shown in the panel");
-        return root.panelProviders.map(provider => root.providerSummary(provider)).join("\n\n");
+        return root.panelProviders.map(provider => root.providerSummary(provider, true)).join("\n\n");
     }
 
     Plasmoid.status: UsageState.needsAttention(root.panelProviders)

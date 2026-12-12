@@ -109,7 +109,10 @@ function usageAlerts(providers, now, savedHistory) {
             const reset = Date.parse(window.resetsAt);
             if (!(reset > now))
                 continue;
-            const key = JSON.stringify([provider.id, window.label, reset]);
+            // Keep the persisted session key across the Antigravity 5h rename.
+            const label = provider.id === "antigravity"
+                ? window.label.replace(/^5h(?=$| [(])/, "Session") : window.label;
+            const key = JSON.stringify([provider.id, label, reset]);
             if (history[key] !== undefined)
                 continue;
             history[key] = reset;

@@ -45,6 +45,15 @@ struct ModelTests {
                              history: first.history)
         precondition(next.lines.count == 1 && next.lines[0].contains("Session"),
                      "Rearm only the window with a new reset")
+        let oldGroup = payload.replacingOccurrences(of: "codex", with: "antigravity")
+            .replacingOccurrences(of: "Session", with: "Session (Gemini)")
+        let savedGroup = try batch(oldGroup)
+        let newGroup = oldGroup.replacingOccurrences(of: "Session", with: "5h")
+        let upgraded = try batch(newGroup, history: savedGroup.history)
+        let otherGroup = try batch(newGroup.replacingOccurrences(of: "Gemini", with: "Claude and GPT"),
+                                   history: savedGroup.history)
+        precondition(upgraded.lines.isEmpty && otherGroup.lines.count == 1,
+                     "Renaming a 5h session preserves alerts only for the same group")
         for suppressed in [
             payload.replacingOccurrences(of: "\"stale\":false", with: "\"stale\":true"),
             payload.replacingOccurrences(of: "\"stale\":false", with: "\"stale\":false,\"error\":\"offline\""),

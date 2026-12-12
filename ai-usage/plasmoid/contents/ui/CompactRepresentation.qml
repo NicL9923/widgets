@@ -162,7 +162,7 @@ MouseArea {
                     hoverEnabled: true
 
                     PlasmaComponents.ToolTip {
-                        text: root.providerSummary(providerEntry.modelData)
+                        text: root.providerSummary(providerEntry.modelData, true)
                         visible: providerHover.containsMouse
                         delay: Kirigami.Units.toolTipDelay
                     }

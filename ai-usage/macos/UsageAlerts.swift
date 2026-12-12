@@ -14,7 +14,10 @@ struct UsageAlerts {
                 guard let reset = window.resetsAt.flatMap(parseTimestamp), reset > now,
                       UsageLevel(window.usedPercent) == .critical || window.aheadOfPace == true
                 else { continue }
-                let key = "\(provider.id)/\(window.label)/\(reset.timeIntervalSince1970)"
+                // Keep the persisted session key across the Antigravity 5h rename.
+                let label = provider.id == "antigravity" && (window.label == "5h" || window.label.hasPrefix("5h ("))
+                    ? "Session" + window.label.dropFirst(2) : window.label
+                let key = "\(provider.id)/\(label)/\(reset.timeIntervalSince1970)"
                 guard history[key] == nil else { continue }
                 history[key] = reset
                 let pace = window.aheadOfPace == true ? ", ahead of pace" : ""
