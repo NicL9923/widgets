@@ -62,6 +62,14 @@ def load() -> dict[str, ProviderUsage]:
     return _load_state()[0]
 
 
+def _has_legacy_antigravity_summary(parsed: ProviderUsage) -> bool:
+    """Detect pre-fix Antigravity caches that also flagged non-Gemini weekly pools."""
+    summaries = [w for w in parsed.windows if w.is_weekly_summary]
+    return len(summaries) > 1 or any(
+        w.label.casefold() == "weekly (claude and gpt models)" for w in summaries
+    )
+
+
 def _load_state() -> tuple[dict[str, ProviderUsage], set[str]]:
     path = cache_path()
     try:
@@ -82,9 +90,18 @@ def _load_state() -> tuple[dict[str, ProviderUsage], set[str]]:
         with suppress(KeyError, TypeError, ValueError):
             parsed = ProviderUsage.from_dict(entry)
             if parsed.id == provider_id and parsed.ok:
+                legacy_antigravity = (
+                    provider_id == "antigravity" and _has_legacy_antigravity_summary(parsed)
+                )
+                if legacy_antigravity:
+                    parsed = replace(
+                        parsed,
+                        windows=tuple(replace(w, is_weekly_summary=False) for w in parsed.windows),
+                    )
                 cached[provider_id] = parsed
-                # Re-probe pre-weekly reports once, retaining details for offline fallback.
-                if any("isWeeklySummary" not in w for w in entry["windows"]):
+                # Re-probe pre-weekly and pre-Gemini-only Antigravity reports once,
+                # retaining details for offline fallback without showing a wrong ring.
+                if any("isWeeklySummary" not in w for w in entry["windows"]) or legacy_antigravity:
                     legacy.add(provider_id)
     retry = raw.get("retry", [])
     return cached, legacy | {pid for pid in cached if not isinstance(retry, list) or pid in retry}

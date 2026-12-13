@@ -86,7 +86,7 @@ class UsageWindow:
     resets_at: str | None = None
     is_primary: bool = False
     rate_limit_reached_type: str | None = None
-    # Only account-wide weeklies and Antigravity's group weeklies qualify.
+    # Only account-wide weeklies and Antigravity's Gemini weekly bucket qualify.
     is_weekly_summary: bool = False
 
     def ahead_of_pace(self, checked_at: datetime | None) -> bool | None:

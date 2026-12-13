@@ -537,7 +537,21 @@ ANTIGRAVITY_WINDOWS: dict[str, tuple[str, int]] = {
     "5h": ("5h", SESSION_WINDOW_MINS),
     "weekly": ("Weekly", WEEKLY_WINDOW_MINS),
 }
+ANTIGRAVITY_GEMINI_WEEKLY_ID = "gemini-weekly"
+ANTIGRAVITY_GEMINI_GROUPS = frozenset({"gemini", "gemini models"})
 ANTIGRAVITY_NAME_SUFFIX_RE = re.compile(r"\s+limit remaining$", re.IGNORECASE)
+
+
+def _is_antigravity_gemini_weekly(
+    bucket: dict[str, Any], group_name: str | None, window_key: str
+) -> bool:
+    """Only the Gemini group's weekly bucket qualifies for Antigravity's summary ring."""
+    if window_key != "weekly":
+        return False
+    raw_id = bucket.get("id")
+    if raw_id is not None:
+        return isinstance(raw_id, str) and raw_id.strip().lower() == ANTIGRAVITY_GEMINI_WEEKLY_ID
+    return group_name is not None and group_name.casefold() in ANTIGRAVITY_GEMINI_GROUPS
 
 
 def _antigravity_reset(value: Any) -> str | None:
@@ -592,7 +606,7 @@ def _antigravity_bucket_window(bucket: Any, group_name: str | None) -> UsageWind
         used_percent=used_percent,
         window_duration_mins=duration_mins,
         resets_at=_antigravity_reset(bucket.get("reset_time")),
-        is_weekly_summary=window_key == "weekly",
+        is_weekly_summary=_is_antigravity_gemini_weekly(bucket, group_name, window_key),
         is_primary=False,
     )
 

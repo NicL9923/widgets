@@ -1158,8 +1158,136 @@ def test_only_account_weeklies_are_menu_candidates():
     agy = parse_antigravity_usage((FIXTURES / "antigravity_usage.json").read_text())
     assert [w.label for w in agy if w.to_dict()["isWeeklySummary"]] == [
         "Weekly (Gemini Models)",
-        "Weekly (Claude and GPT models)",
     ]
+
+
+@pytest.mark.parametrize(
+    ("group_name", "bucket", "expected"),
+    [
+        pytest.param(
+            "Gemini Models",
+            {"id": "gemini-weekly", "window": "weekly", "remaining_fraction": 0.9},
+            True,
+            id="gemini-weekly-id",
+        ),
+        pytest.param(
+            "Google Gemini",
+            {"id": "gemini-weekly", "window": "weekly", "remaining_fraction": 0.9},
+            True,
+            id="gemini-weekly-id-renamed-group",
+        ),
+        pytest.param(
+            None,
+            {"id": "gemini-weekly", "window": "weekly", "remaining_fraction": 0.9},
+            True,
+            id="gemini-weekly-id-without-group-name",
+        ),
+        pytest.param(
+            "Claude and GPT models",
+            {"id": "3p-weekly", "window": "weekly", "remaining_fraction": 0.1},
+            False,
+            id="third-party-weekly-id",
+        ),
+        pytest.param(
+            "Gemini Models",
+            {"id": "gemini-5h", "window": "5h", "remaining_fraction": 0.1},
+            False,
+            id="gemini-5h-bucket",
+        ),
+        pytest.param(
+            "Gemini Models",
+            {"id": "gemini-weekly", "window": "5h", "remaining_fraction": 0.1},
+            False,
+            id="gemini-weekly-id-on-5h-window",
+        ),
+        pytest.param(
+            "Gemini Models",
+            {"id": "gemini-pro-weekly", "window": "weekly", "remaining_fraction": 0.1},
+            False,
+            id="sub-model-gemini-id",
+        ),
+        pytest.param(
+            "Gemini Models",
+            {"id": "3p-weekly", "window": "weekly", "remaining_fraction": 0.1},
+            False,
+            id="non-gemini-id-in-gemini-group",
+        ),
+        pytest.param(
+            "Gemini Models",
+            {"id": "", "window": "weekly", "remaining_fraction": 0.1},
+            False,
+            id="empty-id-fails-closed",
+        ),
+        pytest.param(
+            "Gemini Models",
+            {"id": 123, "window": "weekly", "remaining_fraction": 0.1},
+            False,
+            id="non-string-id-fails-closed",
+        ),
+        pytest.param(
+            "Gemini Models",
+            {"window": "weekly", "remaining_fraction": 0.9},
+            True,
+            id="no-id-gemini-models-group",
+        ),
+        pytest.param(
+            "gemini",
+            {"window": "weekly", "remaining_fraction": 0.9},
+            True,
+            id="no-id-gemini-group-case-insensitive",
+        ),
+        pytest.param(
+            "Claude and GPT models",
+            {"window": "weekly", "remaining_fraction": 0.1},
+            False,
+            id="no-id-third-party-group",
+        ),
+        pytest.param(
+            "Gemini Flash",
+            {"window": "weekly", "remaining_fraction": 0.1},
+            False,
+            id="no-id-gemini-submodel-group",
+        ),
+        pytest.param(
+            None,
+            {"window": "weekly", "remaining_fraction": 0.1},
+            False,
+            id="no-id-unnamed-group",
+        ),
+    ],
+)
+def test_antigravity_weekly_summary_selects_only_gemini_weekly(
+    group_name: str | None, bucket: dict[str, object], expected: bool
+) -> None:
+    group: dict[str, object] = {"buckets": [bucket]}
+    if group_name is not None:
+        group["name"] = group_name
+    windows = parse_antigravity_usage(antigravity_envelope([group]))
+    assert len(windows) == 1
+    assert windows[0].is_weekly_summary is expected
+
+
+def test_antigravity_weekly_summary_ignores_heavier_third_party_usage() -> None:
+    raw = antigravity_envelope(
+        [
+            {
+                "name": "Gemini Models",
+                "buckets": [
+                    {"id": "gemini-weekly", "window": "weekly", "remaining_fraction": 0.91},
+                    {"id": "gemini-5h", "window": "5h", "remaining_fraction": 0.93},
+                ],
+            },
+            {
+                "name": "Claude and GPT models",
+                "buckets": [
+                    {"id": "3p-weekly", "window": "weekly", "remaining_fraction": 0.5},
+                    {"id": "3p-5h", "window": "5h", "remaining_fraction": 0.0},
+                ],
+            },
+        ]
+    )
+    windows = parse_antigravity_usage(raw)
+    assert [w.label for w in windows if w.is_weekly_summary] == ["Weekly (Gemini Models)"]
 
 
 def test_weekly_summary_never_substitutes_another_period_or_model(checked_at):
@@ -1170,6 +1298,16 @@ def test_weekly_summary_never_substitutes_another_period_or_model(checked_at):
         {"rateLimits": {"primary": {"windowDurationMins": 43200, "usedPercent": 15}}}
     )
     grok = parse_grok_usage(json.dumps({"status": "ok", "period": "monthly", "usedPercent": 98}))
-    for windows in (claude, codex, grok):
+    agy = parse_antigravity_usage(
+        antigravity_envelope(
+            [
+                {
+                    "name": "Claude and GPT models",
+                    "buckets": [{"id": "3p-weekly", "window": "weekly", "remaining_fraction": 0.2}],
+                }
+            ]
+        )
+    )
+    for windows in (claude, codex, grok, agy):
         assert len(windows) == 1
         assert windows[0].to_dict()["isWeeklySummary"] is False
