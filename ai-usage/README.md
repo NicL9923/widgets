@@ -16,8 +16,8 @@ Each ring shows **weekly quota left**. A full ring means you have the whole week
 allowance available. The warning color appears at 30% left and the critical color at
 15% left. A dash means the provider has no current weekly reading.
 
-Claude, Codex, and Grok use the account-wide week. Antigravity shows the model group
-with the least weekly quota left. Open the widget to see every window and reset time,
+Claude, Codex, and Grok use the account-wide week. Antigravity shows the Gemini
+weekly quota. Open the widget to see every window and reset time,
 including Antigravity's 5-hour and weekly limits by group and Claude's Fable limit
 when available. The popup also shows banked Codex resets. For Claude, use
 [Check resets on claude.ai](https://claude.ai/settings/usage). Claude Code's usage

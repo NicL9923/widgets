@@ -73,8 +73,8 @@ test('the panel uses the tightest current weekly pool and keeps 5h limits in det
     const week = {isWeeklySummary: true, windowDurationMins: 10080};
     const [reading] = parse([{...provider([
         {label: '5h', usedPercent: 99, windowDurationMins: 300},
-        {...week, label: 'Weekly (Gemini)', usedPercent: 0, resetsAt: '2026-11-08T12:00:00Z'},
-        {...week, label: 'Weekly (Claude and GPT)', usedPercent: 90, resetsAt: '2026-11-07T12:00:00Z'},
+        {...week, label: 'Weekly (A)', usedPercent: 0, resetsAt: '2026-11-08T12:00:00Z'},
+        {...week, label: 'Weekly (B)', usedPercent: 90, resetsAt: '2026-11-07T12:00:00Z'},
     ]), id: 'antigravity', stale: true}]);
     const at = iso => state.currentProvider(reading, Date.parse(iso), 'Expired');
     const first = at('2026-11-07T11:59:59Z');
@@ -82,6 +82,19 @@ test('the panel uses the tightest current weekly pool and keeps 5h limits in det
     assert.equal(state.weeklySummary(first.windows).usedPercent, 90);
     assert.equal(state.weeklySummary(at('2026-11-07T12:00:00Z').windows).usedPercent, 0);
     assert.equal(state.weeklySummary(at('2026-11-08T12:00:00Z').windows), null);
+});
+
+test('Antigravity panel ring stays on the Gemini weekly window even when third-party usage is higher', () => {
+    const [reading] = parse([{...provider([
+        {label: '5h (Gemini Models)', usedPercent: 7, windowDurationMins: 300, isWeeklySummary: false},
+        {label: 'Weekly (Gemini Models)', usedPercent: 9, windowDurationMins: 10080, isWeeklySummary: true, resetsAt: '2026-11-08T12:00:00Z'},
+        {label: 'Weekly (Claude and GPT models)', usedPercent: 50, windowDurationMins: 10080, isWeeklySummary: false, resetsAt: '2026-11-09T12:00:00Z'},
+    ]), id: 'antigravity'}]);
+    const active = state.currentProvider(reading, Date.parse('2026-11-07T12:00:00Z'), 'Expired');
+    assert.equal(state.weeklySummary(active.windows).label, 'Weekly (Gemini Models)');
+    assert.equal(state.weeklySummary(active.windows).usedPercent, 9);
+    const expiredGemini = state.currentProvider(reading, Date.parse('2026-11-08T12:00:00Z'), 'Expired');
+    assert.equal(state.weeklySummary(expiredGemini.windows), null);
 });
 
 test('the panel requires an explicit weekly summary, even for seven-day windows', () => {

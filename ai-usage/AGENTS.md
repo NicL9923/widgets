@@ -70,8 +70,9 @@ inside the vendors' own tools. Do not "simplify" this by reading credential file
   `tests/fixtures/contract_cases.json`. Only add sanitized CLI output to provider fixtures.
 - Display quota left. Keep JSON percentages and alert thresholds in units consumed.
   Only current windows with `isWeeklySummary: true` qualify for a compact ring.
-  Choose the least remaining quota across Antigravity groups. Never substitute a
-  model-specific week, a short window, or a spending cap for the account week.
+  For Antigravity, only the Gemini weekly bucket qualifies. Never substitute a
+  third-party group week, a model-specific week, a short window, or a spending cap
+  for the weekly summary.
 - Read every bucket in the Codex `rateLimitsByLimitId` map, not just the default one.
   Model-specific limits (e.g. GPT-5.3-Codex-Spark) only appear there, and hiding them
   understates how close an account is to being cut off.

@@ -689,3 +689,49 @@ def test_invalid_weekly_metadata_does_not_hide_other_cached_providers(flag, dura
         json.dumps({"version": 1, "providers": {"codex": entry, "claude": other.to_dict()}})
     )
     assert cache.load() == {"claude": other}
+
+
+@pytest.mark.parametrize(
+    "legacy_windows",
+    [
+        pytest.param(
+            (
+                UsageWindow("Weekly (Gemini Models)", 9, 10080, is_weekly_summary=True),
+                UsageWindow("Weekly (Claude and GPT models)", 50, 10080, is_weekly_summary=True),
+            ),
+            id="both-groups-marked",
+        ),
+        pytest.param(
+            (UsageWindow("Weekly (Claude and GPT models)", 50, 10080, is_weekly_summary=True),),
+            id="only-third-party-marked",
+        ),
+    ],
+)
+def test_legacy_antigravity_weekly_cache_reprobes_and_hides_wrong_summary_when_offline(
+    legacy_windows: tuple[UsageWindow, ...],
+) -> None:
+    cache.save({"antigravity": windowed("antigravity", NOW, *legacy_windows)})
+
+    offline = Recorder(failed("antigravity", "Antigravity", NOW.isoformat(), "offline"))
+    stale = cache.resolve(["antigravity"], NOW + timedelta(seconds=10), offline, ttl=300)
+    assert offline.calls == [["antigravity"]]
+    assert stale[0].stale is True
+    assert stale[0].error == "offline"
+    assert [w.label for w in stale[0].windows] == [w.label for w in legacy_windows]
+    assert all(w.is_weekly_summary is False for w in stale[0].windows)
+
+    fresh = windowed(
+        "antigravity",
+        NOW + timedelta(seconds=20),
+        UsageWindow("Weekly (Gemini Models)", 9, 10080, is_weekly_summary=True),
+        UsageWindow("Weekly (Claude and GPT models)", 50, 10080, is_weekly_summary=False),
+    )
+    online = Recorder(fresh)
+    recovered = cache.resolve(["antigravity"], NOW + timedelta(seconds=20), online, ttl=300)
+    assert online.calls == [["antigravity"]]
+    assert recovered == [fresh]
+
+    skipped = Recorder()
+    cached = cache.resolve(["antigravity"], NOW + timedelta(seconds=30), skipped, ttl=300)
+    assert skipped.calls == []
+    assert cached == [fresh]
