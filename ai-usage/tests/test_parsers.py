@@ -1420,6 +1420,16 @@ class TestClaudeUsageReport:
         """An empty tuple, not None: falling back to text could hide the same limit."""
         assert parse_claude_usage_report(claude_stream([claude_limit(), bad_row])) == ()
 
+    def test_reset_jitter_between_polls_names_the_same_instant(self) -> None:
+        """Alert keys use the exact reset, so 0.2s of drift would notify twice."""
+        resets = {
+            parse_claude_usage_report(claude_stream([claude_limit(resets_at=stamp)]))[0].resets_at
+            for stamp in ("2026-12-29T05:59:59.9+00:00", "2026-12-29T06:00:00.1+00:00")
+        }
+        assert [datetime.fromisoformat(r) for r in resets] == [
+            datetime(2026, 12, 29, 6, tzinfo=UTC)
+        ]
+
     def test_failed_command_yields_no_windows(self) -> None:
         assert parse_claude_usage_report(claude_stream([claude_limit()], is_error=True)) == ()
 
@@ -1473,7 +1483,15 @@ def test_antigravity_informational_group_does_not_hide_metered_ones(info_group: 
     assert [w.label for w in windows] == ["5h (Gemini Models)"]
 
 
-@pytest.mark.parametrize("group", [{}, {"name": "Gemini Models", "limits": [{"window": "5h"}]}])
+@pytest.mark.parametrize(
+    "group",
+    [
+        {},
+        {"name": "Gemini Models", "limits": [{"window": "5h"}]},
+        {"name": "Gemini Models", "buckets": None, "limits": [{"window": "5h"}]},
+        {"name": "Gemini Models", "buckets": [], "limits": [{"window": "5h"}]},
+    ],
+)
 def test_antigravity_group_with_a_possibly_renamed_limit_fails_the_reading(group: object) -> None:
     metered = {"name": "Other", "buckets": [{"window": "5h", "remaining_fraction": 0.9}]}
     assert parse_antigravity_usage(antigravity_envelope([metered, group])) == ()

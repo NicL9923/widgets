@@ -362,6 +362,16 @@ def test_antigravity_probe_says_why_there_is_no_percentage(
     assert reason in reading.error
 
 
+def test_antigravity_failed_report_is_not_called_unmetered(tmp_path: Path) -> None:
+    report = {"status": "ERROR", "command": {"name": "usage", "data": {"groups": None}}}
+    fake = fake_executable(
+        tmp_path, "agy", f"import sys\nsys.stdout.write({json.dumps(report)!r})\n"
+    )
+    reading = probe_antigravity(executable=fake, timeout=5)
+    assert not reading.ok
+    assert "output format changed" in reading.error
+
+
 def test_antigravity_probe_timeout_kills_child(tmp_path: Path) -> None:
     pid_path = tmp_path / "agy-timeout.pid"
     fake = fake_executable(
@@ -597,6 +607,29 @@ print(pathlib.Path({str(FIXTURES / "claude_usage_stream.jsonl")!r}).read_text())
         ("Weekly", 23),
         ("Weekly (Fable)", 0),
     ]
+
+
+def test_claude_stream_session_id_drives_transcript_cleanup(tmp_path: Path, monkeypatch) -> None:
+    """Only the id finds a transcript whose directory name no longer matches the cwd."""
+    projects = tmp_path / "claude-config" / "projects"
+    kept = projects / "real-project" / "history.jsonl"
+    kept.parent.mkdir(parents=True)
+    kept.touch()
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude-config"))
+    monkeypatch.setattr(probes, "_now", lambda: datetime(2026, 12, 22, 21, tzinfo=UTC))
+    fake = fake_executable(
+        tmp_path,
+        "claude",
+        f"""import pathlib
+leftover = pathlib.Path({str(projects / "unrelated-slug")!r})
+leftover.mkdir()
+(leftover / '00000000-0000-4000-8000-000000000000.jsonl').touch()
+print(pathlib.Path({str(FIXTURES / "claude_usage_stream.jsonl")!r}).read_text())
+""",
+    )
+    assert probe_claude(fake, timeout=3).ok
+    assert [entry.name for entry in projects.iterdir()] == ["real-project"]
+    assert kept.exists()
 
 
 def test_claude_usage_progress_without_saving_session(tmp_path: Path, monkeypatch) -> None:

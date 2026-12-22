@@ -225,6 +225,13 @@ def _claude_limit_window(limit: Any) -> UsageWindow | None:
     reset = parse_iso_datetime(raw_reset)
     if raw_reset is not None and reset is None:
         return None
+    if reset is not None:
+        # Alerts are deduplicated on the exact reset, which the server can restate a
+        # fraction of a second apart between polls. The text only ever had minutes.
+        try:
+            reset = (reset + timedelta(seconds=30)).replace(second=0, microsecond=0)
+        except OverflowError:
+            return None
 
     kind = kind.strip()
     scope_name = _claude_scope_name(limit.get("scope"))
@@ -721,18 +728,21 @@ def _antigravity_bucket_window(bucket: Any, group_name: str | None) -> UsageWind
 def _is_antigravity_info_group(group: dict[str, Any]) -> bool:
     """Whether a group only describes the plan and meters nothing.
 
-    Shared-pool Google Workspace plans report these. With no `buckets` key at all, only
-    the known descriptive fields may be present: anything else could be a renamed limit.
+    Shared-pool Google Workspace plans report these. Only the known descriptive fields
+    may accompany missing or empty buckets: anything else could be a renamed limit.
     """
-    if "buckets" in group:
-        return group["buckets"] is None or group["buckets"] == []
-    return bool(group) and group.keys() <= {"id", "name", "description"}
+    if group.get("buckets") not in (None, []):
+        return False
+    return bool(group) and group.keys() <= {"id", "name", "description", "buckets"}
 
 
 def antigravity_missing_reason(output: str) -> str | None:
     """Explain a successful Antigravity report that yields no windows, when it says why."""
     try:
-        groups = json.loads(output)["command"]["data"]["groups"]
+        report = json.loads(output)
+        if report["status"] != "SUCCESS" or report["command"]["name"] != "usage":
+            return None
+        groups = report["command"]["data"]["groups"]
     except (json.JSONDecodeError, TypeError, KeyError):
         return None
     if groups is None:
@@ -779,7 +789,7 @@ def parse_antigravity_usage(output: str) -> tuple[UsageWindow, ...]:
         buckets = group.get("buckets")
         if _is_antigravity_info_group(group):
             continue
-        if not isinstance(buckets, list):
+        if not isinstance(buckets, list) or not buckets:
             return ()
         raw_group_name = group.get("name")
         group_name = (
