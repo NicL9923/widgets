@@ -136,6 +136,44 @@ def test_grok_sign_in_error_says_how_to_fix_it() -> None:
     assert "grok login" in _grok_error_message("Authentication required")
 
 
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        # Captured from Grok 1.0.116 after its saved sign-in expired.
+        (
+            {
+                "code": -32603,
+                "message": "Internal error",
+                "data": "Billing service error: Invalid or expired credentials "
+                "(auth_kind=bearer, upstream=PermissionDenied, reason=no auth context)",
+            },
+            "grok login",
+        ),
+        (
+            {"code": -32603, "message": "Internal error", "data": "Billing service error: busy"},
+            "Billing service error: busy",
+        ),
+        ({"code": -32603, "message": "Internal error", "data": {"a": 1}}, "Internal error"),
+        ({"code": -32000, "message": "Overloaded", "data": "trace"}, "Overloaded"),
+    ],
+)
+def test_grok_billing_errors_report_the_cause(tmp_path: Path, error: dict, expected: str) -> None:
+    fake = fake_executable(
+        tmp_path,
+        "grok",
+        f"""import json, sys
+if sys.argv[1] == 'usage':
+    sys.exit("error: unrecognized subcommand 'usage'")
+sys.stdin.readline()
+request = json.loads(sys.stdin.readline())
+print(json.dumps({{'id': request['id'], 'error': {error!r}}}))
+""",
+    )
+    reading = probes.probe_grok(fake, timeout=3)
+    assert not reading.ok
+    assert expected in reading.error
+
+
 def test_other_grok_errors_pass_through() -> None:
     assert _grok_error_message("timed out after 25s") == "timed out after 25s"
 
@@ -291,6 +329,47 @@ sys.exit(1)
     reading = probe_antigravity(executable=fake, timeout=5)
     assert reading.ok is False
     assert reading.error == "backend unavailable"
+
+
+@pytest.mark.parametrize(
+    ("groups", "reason"),
+    [
+        (None, "no metered limits"),
+        ([{"name": "Shared pool", "description": "Pooled."}], "no metered limits"),
+        (
+            [{"name": "Gemini Models", "buckets": [{"window": "5h"}]}],
+            "a limit without a percentage",
+        ),
+        (
+            [{"name": "Gemini Models", "buckets": [{"window": "5h", "remaining_amount": 40}]}],
+            "a limit without a percentage",
+        ),
+        (
+            [{"name": "Gemini Models", "buckets": [{"remaining_fraction": 7}]}],
+            "output format changed",
+        ),
+    ],
+)
+def test_antigravity_probe_says_why_there_is_no_percentage(
+    tmp_path: Path, groups: object, reason: str
+) -> None:
+    report = {"status": "SUCCESS", "command": {"name": "usage", "data": {"groups": groups}}}
+    fake = fake_executable(
+        tmp_path, "agy", f"import sys\nsys.stdout.write({json.dumps(report)!r})\n"
+    )
+    reading = probe_antigravity(executable=fake, timeout=5)
+    assert not reading.ok
+    assert reason in reading.error
+
+
+def test_antigravity_failed_report_is_not_called_unmetered(tmp_path: Path) -> None:
+    report = {"status": "ERROR", "command": {"name": "usage", "data": {"groups": None}}}
+    fake = fake_executable(
+        tmp_path, "agy", f"import sys\nsys.stdout.write({json.dumps(report)!r})\n"
+    )
+    reading = probe_antigravity(executable=fake, timeout=5)
+    assert not reading.ok
+    assert "output format changed" in reading.error
 
 
 def test_antigravity_probe_timeout_kills_child(tmp_path: Path) -> None:
@@ -508,6 +587,51 @@ def test_cli_deduplicates_repeated_provider_flags(
     assert [p["id"] for p in payload["providers"]] == ["codex"]
 
 
+def test_claude_reads_the_structured_report_from_the_stream(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude-config"))
+    monkeypatch.setattr(probes, "_now", lambda: datetime(2026, 12, 22, 21, tzinfo=UTC))
+    fake = fake_executable(
+        tmp_path,
+        "claude",
+        f"""import sys, pathlib
+arguments = sys.argv[1:]
+assert arguments[arguments.index('--output-format') + 1] == 'stream-json'
+assert '--verbose' in arguments
+print(pathlib.Path({str(FIXTURES / "claude_usage_stream.jsonl")!r}).read_text())
+""",
+    )
+    reading = probe_claude(fake, timeout=3)
+    assert reading.ok, reading.error
+    assert reading.source == "claudeUsageReport"
+    assert [(w.label, w.used_percent) for w in reading.windows] == [
+        ("Weekly", 23),
+        ("Weekly (Fable)", 0),
+    ]
+
+
+def test_claude_stream_session_id_drives_transcript_cleanup(tmp_path: Path, monkeypatch) -> None:
+    """Only the id finds a transcript whose directory name no longer matches the cwd."""
+    projects = tmp_path / "claude-config" / "projects"
+    kept = projects / "real-project" / "history.jsonl"
+    kept.parent.mkdir(parents=True)
+    kept.touch()
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude-config"))
+    monkeypatch.setattr(probes, "_now", lambda: datetime(2026, 12, 22, 21, tzinfo=UTC))
+    fake = fake_executable(
+        tmp_path,
+        "claude",
+        f"""import pathlib
+leftover = pathlib.Path({str(projects / "unrelated-slug")!r})
+leftover.mkdir()
+(leftover / '00000000-0000-4000-8000-000000000000.jsonl').touch()
+print(pathlib.Path({str(FIXTURES / "claude_usage_stream.jsonl")!r}).read_text())
+""",
+    )
+    assert probe_claude(fake, timeout=3).ok
+    assert [entry.name for entry in projects.iterdir()] == ["real-project"]
+    assert kept.exists()
+
+
 def test_claude_usage_progress_without_saving_session(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude-config"))
     monkeypatch.setattr(probes, "_now", lambda: datetime(2026, 12, 11, 23, tzinfo=UTC))
@@ -525,6 +649,7 @@ print(pathlib.Path({str(FIXTURES / "claude_usage_progress.json")!r}).read_text()
     )
     reading = probe_claude(fake, timeout=3)
     assert reading.ok, reading.error
+    assert reading.source == "claudePrint"
     assert [(w.label, w.used_percent) for w in reading.windows] == [
         ("Weekly", 100),
         ("Weekly (Fable)", 25),
@@ -604,6 +729,8 @@ print(json.dumps({'id': request['id'], 'result': {'config': {'creditUsagePercent
     ("outcome", "reason"),
     [
         ("sys.exit('Authentication required')", "grok login"),
+        ("sys.exit('You are not signed in.')", "grok login"),
+        ("print('Usage limits are managed by your team.')", "managed by your team"),
         ("sys.exit('Backend unavailable')", "Backend unavailable"),
         ("print('not json')", "format"),
         ("print('{}')", "format"),

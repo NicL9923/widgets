@@ -17,11 +17,12 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from ai_usage.models import valid_percent
+from ai_usage.models import UsageWindow, valid_percent
 from ai_usage.parsers import (
     build_provider,
     parse_antigravity_usage,
     parse_claude_usage,
+    parse_claude_usage_report,
     parse_codex_banked_resets,
     parse_codex_rate_limits,
     parse_grok_billing,
@@ -1002,6 +1003,7 @@ class TestAntigravityParsing:
             pytest.param(antigravity_envelope([], status="ERROR"), id="error-status"),
             pytest.param(antigravity_envelope([], name="models"), id="wrong-command"),
             pytest.param(antigravity_envelope([]), id="no-groups"),
+            pytest.param(antigravity_envelope(None), id="null-groups"),
             pytest.param(antigravity_envelope(["not-a-group"]), id="group-not-an-object"),
             pytest.param(
                 antigravity_envelope([{"name": "Gemini", "buckets": "nope"}]),
@@ -1311,3 +1313,185 @@ def test_weekly_summary_never_substitutes_another_period_or_model(checked_at):
     for windows in (claude, codex, grok, agy):
         assert len(windows) == 1
         assert windows[0].to_dict()["isWeeklySummary"] is False
+
+
+def claude_stream(limits: object, *, is_error: bool = False, text: str = "") -> str:
+    """The three stream-json messages Claude Code prints for `/usage`."""
+    messages = [
+        {"type": "system", "subtype": "init"},
+        {"type": "assistant", "usage_report": {"session": {}, "rate_limits": {"limits": limits}}},
+        {"type": "result", "is_error": is_error, "result": text},
+    ]
+    return "\n".join(json.dumps(message, ensure_ascii=False) for message in messages) + "\n"
+
+
+def claude_limit(**overrides: object) -> dict[str, object]:
+    return {
+        "kind": "weekly_all",
+        "group": "weekly",
+        "percent": 23,
+        "resets_at": "2026-12-29T06:00:00+00:00",
+        "scope": None,
+        "severity": "normal",
+        "is_active": True,
+        **overrides,
+    }
+
+
+class TestClaudeUsageReport:
+    def test_parses_real_stream(self) -> None:
+        raw = (FIXTURES / "claude_usage_stream.jsonl").read_text(encoding="utf-8")
+        windows = parse_claude_usage_report(raw)
+        assert windows is not None
+        assert [(w.label, w.used_percent, w.window_duration_mins) for w in windows] == [
+            ("Weekly", 23.0, 10080),
+            ("Weekly (Fable)", 0.0, 10080),
+        ]
+        assert [w.is_weekly_summary for w in windows] == [True, False]
+        assert all(
+            datetime.fromisoformat(w.resets_at) == datetime(2026, 12, 29, 6, tzinfo=UTC)
+            for w in windows
+        )
+
+    def test_report_and_text_agree_on_the_same_output(self) -> None:
+        """The text stays the fallback, so both readers must name and measure alike."""
+        raw = (FIXTURES / "claude_usage_stream.jsonl").read_text(encoding="utf-8")
+        from_text = parse_claude_usage(raw, datetime(2026, 12, 22, 21, tzinfo=UTC))
+        from_report = parse_claude_usage_report(raw)
+
+        def essence(windows):
+            return [
+                (
+                    w.label,
+                    w.used_percent,
+                    w.window_duration_mins,
+                    w.is_primary,
+                    w.is_weekly_summary,
+                    datetime.fromisoformat(w.resets_at),
+                )
+                for w in windows
+            ]
+
+        assert essence(from_report) == essence(from_text)
+
+    def test_session_row_is_primary_and_may_have_no_reset(self) -> None:
+        windows = parse_claude_usage_report(
+            claude_stream([claude_limit(kind="session", group="session", resets_at=None)])
+        )
+        assert windows == (UsageWindow("Session", 23.0, 300, None, is_primary=True),)
+
+    @pytest.mark.parametrize(
+        ("overrides", "label", "duration"),
+        [
+            pytest.param(
+                {"kind": "weekly_scoped", "scope": {"surface": {"display_name": "Cowork"}}},
+                "Weekly (Cowork)",
+                10080,
+                id="surface",
+            ),
+            pytest.param(
+                {"kind": "weekly_scoped", "scope": None}, "Weekly (other)", 10080, id="unnamed"
+            ),
+            pytest.param(
+                {"kind": "team_daily", "group": "daily"}, "Team daily", None, id="unknown-meter"
+            ),
+        ],
+    )
+    def test_other_meters_are_shown_but_never_as_the_account_week(
+        self, overrides: dict[str, object], label: str, duration: int | None
+    ) -> None:
+        windows = parse_claude_usage_report(claude_stream([claude_limit(**overrides)]))
+        assert windows is not None
+        assert [(w.label, w.window_duration_mins) for w in windows] == [(label, duration)]
+        assert windows[0].is_weekly_summary is False
+
+    @pytest.mark.parametrize(
+        "bad_row",
+        [
+            pytest.param("nope", id="not-an-object"),
+            pytest.param(claude_limit(percent=None), id="null-percent"),
+            pytest.param(claude_limit(percent="23"), id="string-percent"),
+            pytest.param(claude_limit(percent=230), id="out-of-range"),
+            pytest.param(claude_limit(kind=None), id="no-kind"),
+            pytest.param(claude_limit(resets_at="soon"), id="unreadable-reset"),
+        ],
+    )
+    def test_one_unreadable_row_fails_the_whole_reading(self, bad_row: object) -> None:
+        """An empty tuple, not None: falling back to text could hide the same limit."""
+        assert parse_claude_usage_report(claude_stream([claude_limit(), bad_row])) == ()
+
+    def test_reset_jitter_between_polls_names_the_same_instant(self) -> None:
+        """Alert keys use the exact reset, so 0.2s of drift would notify twice."""
+        resets = {
+            parse_claude_usage_report(claude_stream([claude_limit(resets_at=stamp)]))[0].resets_at
+            for stamp in ("2026-12-29T05:59:59.9+00:00", "2026-12-29T06:00:00.1+00:00")
+        }
+        assert [datetime.fromisoformat(r) for r in resets] == [
+            datetime(2026, 12, 29, 6, tzinfo=UTC)
+        ]
+
+    def test_failed_command_yields_no_windows(self) -> None:
+        assert parse_claude_usage_report(claude_stream([claude_limit()], is_error=True)) == ()
+
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            pytest.param(claude_stream(None), id="rows-not-fetched"),
+            pytest.param(
+                json.dumps({"type": "assistant", "usage_report": {"rate_limits": None}}),
+                id="no-rate-limits",
+            ),
+            pytest.param(json.dumps({"type": "result", "result": "text"}), id="older-cli"),
+            pytest.param("not json", id="not-json"),
+        ],
+    )
+    def test_missing_report_defers_to_the_text(self, raw: str) -> None:
+        assert parse_claude_usage_report(raw) is None
+
+    def test_text_is_read_from_a_stream_holding_unicode_line_separators(self) -> None:
+        text = (
+            "Current week (all models): 23% used \u00b7 resets Dec 29, 12am (America/Chicago)\n"
+            "\nnote\u2028more"
+        )
+        windows = parse_claude_usage(
+            claude_stream(None, text=text), datetime(2026, 12, 22, 21, tzinfo=UTC)
+        )
+        assert [(w.label, w.used_percent) for w in windows] == [("Weekly", 23.0)]
+
+
+def test_codex_reached_limit_with_current_schema_fields() -> None:
+    """Codex 0.179.0 adds account, upsell, and alias fields beside an exhausted week."""
+    raw = json.loads((FIXTURES / "codex_rate_limits_reached.json").read_text(encoding="utf-8"))
+    windows = parse_codex_rate_limits(raw)
+    assert [(w.label, w.used_percent, w.rate_limit_reached_type) for w in windows] == [
+        ("Weekly", 100.0, "rate_limit_reached")
+    ]
+    assert windows[0].is_weekly_summary
+
+
+@pytest.mark.parametrize(
+    "info_group",
+    [
+        pytest.param({"name": "Shared pool", "description": "Pooled."}, id="no-buckets-key"),
+        pytest.param({"name": "Shared pool", "buckets": None}, id="null-buckets"),
+        pytest.param({"name": "Shared pool", "buckets": []}, id="empty-buckets"),
+    ],
+)
+def test_antigravity_informational_group_does_not_hide_metered_ones(info_group: object) -> None:
+    metered = {"name": "Gemini Models", "buckets": [{"window": "5h", "remaining_fraction": 0.9}]}
+    windows = parse_antigravity_usage(antigravity_envelope([info_group, metered]))
+    assert [w.label for w in windows] == ["5h (Gemini Models)"]
+
+
+@pytest.mark.parametrize(
+    "group",
+    [
+        {},
+        {"name": "Gemini Models", "limits": [{"window": "5h"}]},
+        {"name": "Gemini Models", "buckets": None, "limits": [{"window": "5h"}]},
+        {"name": "Gemini Models", "buckets": [], "limits": [{"window": "5h"}]},
+    ],
+)
+def test_antigravity_group_with_a_possibly_renamed_limit_fails_the_reading(group: object) -> None:
+    metered = {"name": "Other", "buckets": [{"window": "5h", "remaining_fraction": 0.9}]}
+    assert parse_antigravity_usage(antigravity_envelope([metered, group])) == ()

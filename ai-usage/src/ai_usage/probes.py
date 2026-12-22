@@ -29,9 +29,12 @@ from typing import Any
 from . import __version__
 from .models import ProviderUsage, failed
 from .parsers import (
+    antigravity_missing_reason,
     build_provider,
+    claude_messages,
     parse_antigravity_usage,
     parse_claude_usage,
+    parse_claude_usage_report,
     parse_codex_banked_resets,
     parse_codex_rate_limits,
     parse_grok_billing,
@@ -51,6 +54,15 @@ ANTIGRAVITY_NAME = PROVIDERS_BY_ID[ANTIGRAVITY_ID].display_name
 # Grok namespaces its ACP extensions under a leading underscore, per the protocol's
 # convention for unstable methods. Without it the agent answers "Method not found".
 GROK_BILLING_METHOD = "_x.ai/billing"
+
+JSONRPC_INTERNAL_ERROR = -32603
+
+# How the Grok CLI and its billing service word a missing or lapsed sign-in.
+GROK_SIGNED_OUT_PHRASES = (
+    "authentication required",
+    "not signed in",
+    "invalid or expired credentials",
+)
 
 DEFAULT_TIMEOUT = 25.0
 JOIN_GRACE_SECONDS = 5.0
@@ -287,8 +299,11 @@ def probe_claude(
         "--print",
         "/usage",
         "--no-session-persistence",
+        # Only the stream carries the structured usage report, and --print requires
+        # --verbose with it.
         "--output-format",
-        "json",
+        "stream-json",
+        "--verbose",
         "--permission-mode",
         "plan",
         "--strict-mcp-config",
@@ -316,12 +331,9 @@ def probe_claude(
                 CLAUDE_ID, CLAUDE_NAME, checked_at.isoformat(), f"timed out after {timeout:g}s"
             )
 
-        try:
-            envelope = json.loads(completed.stdout)
-            if isinstance(envelope, dict) and isinstance(envelope.get("session_id"), str):
-                session_id = envelope["session_id"]
-        except (json.JSONDecodeError, TypeError):
-            session_id = None
+        for message in claude_messages(completed.stdout):
+            if isinstance(message.get("session_id"), str):
+                session_id = message["session_id"]
         _purge_claude_session(session_id, workspace, preexisting)
 
         if completed.returncode != 0:
@@ -329,7 +341,11 @@ def probe_claude(
             message = detail[-1] if detail else f"exited with code {completed.returncode}"
             return failed(CLAUDE_ID, CLAUDE_NAME, checked_at.isoformat(), message)
 
-        windows = parse_claude_usage(completed.stdout, checked_at)
+        source = "claudeUsageReport"
+        windows = parse_claude_usage_report(completed.stdout)
+        if windows is None:
+            source = "claudePrint"
+            windows = parse_claude_usage(completed.stdout, checked_at)
         if not windows:
             signed_out = _claude_signed_out(executable, workspace, environment, timeout)
 
@@ -340,7 +356,7 @@ def probe_claude(
             else "no usage windows in output (subscription required, or output format changed)"
         )
         return failed(CLAUDE_ID, CLAUDE_NAME, checked_at.isoformat(), message)
-    return build_provider(CLAUDE_ID, CLAUDE_NAME, "claudePrint", checked_at, windows)
+    return build_provider(CLAUDE_ID, CLAUDE_NAME, source, checked_at, windows)
 
 
 def _stdio_jsonrpc_request(
@@ -444,6 +460,11 @@ def _stdio_jsonrpc_request(
     if response.get("error") is not None:
         detail = response["error"]
         text = detail.get("message") if isinstance(detail, dict) else str(detail)
+        if isinstance(detail, dict) and detail.get("code") == JSONRPC_INTERNAL_ERROR:
+            # The message is only ever "Internal error"; `data` holds the actual cause.
+            data = detail.get("data")
+            if isinstance(data, str) and data.strip():
+                text = data.strip()
         return None, str(text or f"{program} returned an error")
     return response.get("result"), None
 
@@ -554,12 +575,13 @@ def _grok_missing_reason(result: Any) -> str:
 
 
 def _grok_error_message(error: str) -> str:
-    """Turn Grok's bare "Authentication required" into the step that fixes it.
+    """Turn Grok's bare sign-in errors into the step that fixes them.
 
     Grok's browser sign-in can lapse, and from then on every poll fails the same way
     until someone signs in again, so say how.
     """
-    if "authentication required" in error.lower():
+    lowered = error.lower()
+    if any(phrase in lowered for phrase in GROK_SIGNED_OUT_PHRASES):
         return 'Signed out of the Grok CLI. Run "grok login" in a terminal to sign back in.'
     return error
 
@@ -623,11 +645,15 @@ def probe_grok(
             return failed(GROK_ID, GROK_NAME, checked_at.isoformat(), _grok_error_message(detail))
         windows = parse_grok_usage(native.stdout)
         if not windows:
+            # Team deployments print a sentence instead of a report, and still exit 0.
+            team_managed = "managed by your team" in f"{native.stdout}{native.stderr}".lower()
             return failed(
                 GROK_ID,
                 GROK_NAME,
                 checked_at.isoformat(),
-                "Incomplete Grok plan usage or unrecognized output format",
+                "Grok usage limits are managed by your team"
+                if team_managed
+                else "Incomplete Grok plan usage or unrecognized output format",
             )
         return build_provider(GROK_ID, GROK_NAME, "grokUsage", checked_at, windows)
 
@@ -755,7 +781,8 @@ def probe_antigravity(
         message = (
             _antigravity_error_message(envelope_error)
             if envelope_error is not None
-            else "no usage windows in output (sign in with agy, or output format changed)"
+            else antigravity_missing_reason(output)
+            or "no usage windows in output (sign in with agy, or output format changed)"
         )
         return failed(ANTIGRAVITY_ID, ANTIGRAVITY_NAME, checked_at.isoformat(), message)
     return build_provider(ANTIGRAVITY_ID, ANTIGRAVITY_NAME, "agyUsage", checked_at, windows)

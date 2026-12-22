@@ -25,19 +25,25 @@ Every probe is free — no tokens, no model calls:
 - **Codex**: `codex app-server`, then the JSON-RPC method `account/rateLimits/read`.
   Background refreshes request just the banked reset count. Manual refreshes fetch details.
   Keep `ordinaryUsageAllowed` independent of percentages and timestamps.
-- **Claude**: `claude --print /usage --no-session-persistence --output-format json`, with MCP disabled and stdin
-  closed. When no windows parse, `claude auth status` distinguishes a signed-out CLI from a
+- **Claude**: `claude --print /usage --no-session-persistence --verbose --output-format stream-json`,
+  with MCP disabled and stdin closed. Read `usage_report.rate_limits.limits[]`, which the Agent
+  SDK types as `SDKUsageReport` and marks experimental. Classify rows on `kind`, never on a
+  label. Only when the CLI sends no rows, read the `/usage` text, the documented fallback. When
+  neither has windows, `claude auth status` distinguishes a signed-out CLI from a
   changed output format.
 - **Grok**: Check `grok usage --help` before running `grok usage --json` without a
   session ID. Some builds only support session totals or lack the plan service. For those
-  builds use `grok agent --no-leader stdio` with the ACP extension `_x.ai/billing`.
+  builds use `grok agent --no-leader stdio` with the ACP extension `_x.ai/billing`, whose
+  JSON-RPC `data` holds the cause of an "Internal error".
   Keep auth, transport, and parse errors visible. Never pass a prompt to Grok.
 - **Antigravity**: `agy --log-file /dev/null usage --json`, with stdin closed. `agy usage`
   (added in Antigravity CLI 1.5.22) queries quota without starting a conversation and emits
   structured `command.data.groups[].buckets[]` data. Placing `--log-file /dev/null` before
   `usage` suppresses per-poll log files under `~/.gemini/antigravity-cli/log/`. Unused
   buckets carry the Unix epoch zero timestamp (`1970-01-01T00:00:00Z`), which is normalized
-  to no reset time; a signed-out `agy usage` exits immediately with a sign-in error, and the
+  to no reset time. Since 1.5.28 a missing or count-based quota omits `remaining_fraction`,
+  which fails the reading with that reason. Groups that only describe the plan carry no
+  buckets and are skipped. A signed-out `agy usage` exits immediately with a sign-in error, and the
   probe still watches stderr and kills its process group on an interactive auth prompt or
   timeout.
 
@@ -49,8 +55,8 @@ inside the vendors' own tools. Do not "simplify" this by reading credential file
 
 ## Implementation Standards
 
-- **Parsers fail closed.** Claude has no structured usage output, so `parse_claude_usage`
-  scrapes prose. Unrecognized or changed output must yield no windows, never a guessed
+- **Parsers fail closed.** `parse_claude_usage` scrapes prose for CLIs without a structured
+  report. Unrecognized or changed output must yield no windows, never a guessed
   number. A missing bar is recoverable; a wrong bar is not. The same applies to Codex and
   Grok. A window the provider reported but we cannot parse fails the whole reading; never
   return the remaining windows, because a dropped window reads as "no limit".
