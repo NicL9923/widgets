@@ -29,7 +29,7 @@ OAuth tokens, make model calls, or add anything to your bill.
 | Provider | Usage source |
 | --- | --- |
 | Codex | `codex app-server` |
-| Claude Code | `claude --print /usage --no-session-persistence --output-format json` |
+| Claude Code | `claude --print /usage --no-session-persistence --verbose --output-format stream-json` |
 | Grok | `grok usage --json`, with isolated `grok agent` fallback for unsupported builds |
 | Antigravity | `agy usage --json` |
 

@@ -1,0 +1,64 @@
+{
+  "ordinaryUsageAllowed": false,
+  "rateLimits": {
+    "limitId": "codex",
+    "limitName": null,
+    "normalModelSlug": null,
+    "primary": {
+      "usedPercent": 100,
+      "windowDurationMins": 10080,
+      "resetsAt": 1798322637
+    },
+    "secondary": null,
+    "credits": {
+      "hasCredits": false,
+      "unlimited": false,
+      "balance": "0"
+    },
+    "individualLimit": null,
+    "spendControlReached": false,
+    "planType": "pro",
+    "rateLimitReachedType": "rate_limit_reached"
+  },
+  "rateLimitsByLimitId": {
+    "codex": {
+      "limitId": "codex",
+      "limitName": null,
+      "normalModelSlug": null,
+      "primary": {
+        "usedPercent": 100,
+        "windowDurationMins": 10080,
+        "resetsAt": 1798322637
+      },
+      "secondary": null,
+      "credits": {
+        "hasCredits": false,
+        "unlimited": false,
+        "balance": "0"
+      },
+      "individualLimit": null,
+      "spendControlReached": false,
+      "planType": "pro",
+      "rateLimitReachedType": "rate_limit_reached"
+    }
+  },
+  "rateLimitResetCredits": {
+    "availableCount": 0,
+    "credits": []
+  },
+  "accountId": "00000000-0000-4000-8000-000000000000",
+  "rateLimitUpsell": {
+    "banner_type": "pro_rate_limit_reached",
+    "title": "You're out of Codex messages",
+    "description": "Your rate limit resets on {time}. Add credits to continue using Codex now.",
+    "ctas": [
+      {
+        "action": "add_credits",
+        "label": "Add Credits"
+      }
+    ],
+    "reset_at": 1798322637,
+    "referral": null,
+    "request_url": null
+  }
+}

@@ -165,25 +165,132 @@ def _parse_claude_reset(
     raise _ResetOutsideWindowError
 
 
-def parse_claude_usage(output: str, checked_at: datetime) -> tuple[UsageWindow, ...]:
-    """Parse the JSON envelope emitted by `claude --print /usage --output-format json`.
+def claude_messages(output: str) -> tuple[dict[str, Any], ...]:
+    """Split `claude --print` output into messages.
 
-    Claude has no structured usage output, so the percentages live as prose inside the
-    envelope's `result` string. A line that looks like a window but does not match the
-    expected shape, or carries an out-of-range percent, fails the whole reading.
+    `stream-json` prints one message per line and `json` prints a single envelope. Lines
+    that are not JSON objects are skipped; the parsers decide whether what is left is enough.
     """
     try:
-        decoded = json.loads(output)
+        whole = json.loads(output)
     except (json.JSONDecodeError, TypeError):
+        whole = None
+    if isinstance(whole, dict):
+        return (whole,)
+    if not isinstance(output, str):
         return ()
-    if (
-        not isinstance(decoded, dict)
-        or decoded.get("is_error") is True
-        or not isinstance(decoded.get("result"), str)
-    ):
+    messages: list[dict[str, Any]] = []
+    # Not splitlines(): JSON strings may legally hold U+2028 and other Unicode breaks.
+    for line in output.split("\n"):
+        try:
+            message = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(message, dict):
+            messages.append(message)
+    return tuple(messages)
+
+
+def _claude_result(output: str) -> dict[str, Any] | None:
+    """Return the final result message, or None when the command failed or never finished."""
+    results = [m for m in claude_messages(output) if isinstance(m.get("result"), str)]
+    if not results or results[-1].get("is_error") is True:
+        return None
+    return results[-1]
+
+
+def _claude_scope_name(scope: Any) -> str | None:
+    """Name the model or surface a scoped limit applies to."""
+    if not isinstance(scope, dict):
+        return None
+    names = [
+        part["display_name"].strip()
+        for part in (scope.get("model"), scope.get("surface"))
+        if isinstance(part, dict)
+        and isinstance(part.get("display_name"), str)
+        and part["display_name"].strip()
+    ]
+    return ", ".join(names) or None
+
+
+def _claude_limit_window(limit: Any) -> UsageWindow | None:
+    """Map one row of the usage report, or None when it cannot be read."""
+    if not isinstance(limit, dict):
+        return None
+    kind = limit.get("kind")
+    used_percent = valid_percent(limit.get("percent"))
+    if not isinstance(kind, str) or not kind.strip() or used_percent is None:
+        return None
+    raw_reset = limit.get("resets_at")
+    reset = parse_iso_datetime(raw_reset)
+    if raw_reset is not None and reset is None:
+        return None
+
+    kind = kind.strip()
+    scope_name = _claude_scope_name(limit.get("scope"))
+    duration_mins: int | None = None
+    if kind == "session":
+        label, duration_mins = "Session", SESSION_WINDOW_MINS
+    elif kind in ("weekly_all", "weekly_scoped"):
+        label, duration_mins = "Weekly", WEEKLY_WINDOW_MINS
+        if kind == "weekly_scoped" and scope_name is None:
+            # An unnamed scoped limit must not read as the account-wide week.
+            scope_name = "other"
+    else:
+        # The server adds meters without a client release. Its percentage is explicit, so
+        # show the meter by name, but do not guess how long its window is.
+        label = kind.replace("_", " ").capitalize()
+    return UsageWindow(
+        label=f"{label} ({scope_name})" if scope_name else label,
+        used_percent=used_percent,
+        window_duration_mins=duration_mins,
+        resets_at=reset.isoformat() if reset is not None else None,
+        is_primary=kind == "session",
+        is_weekly_summary=kind == "weekly_all" and scope_name is None,
+    )
+
+
+def parse_claude_usage_report(output: str) -> tuple[UsageWindow, ...] | None:
+    """Parse the `usage_report` that `claude --print /usage` attaches to its stream output.
+
+    Claude Code attaches this structured twin to the message carrying the `/usage` text.
+    Returns None when there are no structured rows, either because the CLI predates the
+    report or because it could not fetch them; the text is the documented fallback for
+    both. Once rows are present they are authoritative: one unreadable row fails the whole
+    reading instead of falling back to text that might leave the same limit out.
+    """
+    reports = [m["usage_report"] for m in claude_messages(output) if "usage_report" in m]
+    if not reports:
+        return None
+    report = reports[-1]
+    rate_limits = report.get("rate_limits") if isinstance(report, dict) else None
+    limits = rate_limits.get("limits") if isinstance(rate_limits, dict) else None
+    if limits is None:
+        return None
+    if not isinstance(limits, list) or _claude_result(output) is None:
         return ()
 
-    result = decoded["result"].replace("\r\n", "\n")
+    windows: list[UsageWindow] = []
+    for limit in limits:
+        window = _claude_limit_window(limit)
+        if window is None:
+            return ()
+        windows.append(window)
+    return tuple(windows)
+
+
+def parse_claude_usage(output: str, checked_at: datetime) -> tuple[UsageWindow, ...]:
+    """Parse the text of `claude --print /usage`, for CLIs without a structured report.
+
+    The percentages live as prose inside the final message's `result` string. A line that
+    looks like a window but does not match the expected shape, or carries an out-of-range
+    percent, fails the whole reading.
+    """
+    message = _claude_result(output)
+    if message is None:
+        return ()
+
+    result = message["result"].replace("\r\n", "\n")
     matches = list(CLAUDE_WINDOW_RE.finditer(result))
     if len(matches) != len(CLAUDE_WINDOW_LINE_RE.findall(result)):
         return ()
@@ -611,6 +718,37 @@ def _antigravity_bucket_window(bucket: Any, group_name: str | None) -> UsageWind
     )
 
 
+def _is_antigravity_info_group(group: dict[str, Any]) -> bool:
+    """Whether a group only describes the plan and meters nothing.
+
+    Shared-pool Google Workspace plans report these. With no `buckets` key at all, only
+    the known descriptive fields may be present: anything else could be a renamed limit.
+    """
+    if "buckets" in group:
+        return group["buckets"] is None or group["buckets"] == []
+    return bool(group) and group.keys() <= {"id", "name", "description"}
+
+
+def antigravity_missing_reason(output: str) -> str | None:
+    """Explain a successful Antigravity report that yields no windows, when it says why."""
+    try:
+        groups = json.loads(output)["command"]["data"]["groups"]
+    except (json.JSONDecodeError, TypeError, KeyError):
+        return None
+    if groups is None:
+        groups = []
+    if not isinstance(groups, list) or not all(isinstance(group, dict) for group in groups):
+        return None
+    if all(_is_antigravity_info_group(group) for group in groups):
+        return "Antigravity reported no metered limits for this plan"
+    buckets = [b for g in groups if isinstance(g.get("buckets"), list) for b in g["buckets"]]
+    if any(isinstance(b, dict) and b.get("remaining_fraction") is None for b in buckets):
+        # Since 1.5.28 the CLI omits the fraction for missing and count-based quotas. The
+        # limit exists, so showing the others alone would read as "no limit" here.
+        return "Antigravity reported a limit without a percentage"
+    return None
+
+
 def parse_antigravity_usage(output: str) -> tuple[UsageWindow, ...]:
     """Parse the JSON envelope emitted by `agy usage --json`.
 
@@ -639,6 +777,8 @@ def parse_antigravity_usage(output: str) -> tuple[UsageWindow, ...]:
         if not isinstance(group, dict):
             return ()
         buckets = group.get("buckets")
+        if _is_antigravity_info_group(group):
+            continue
         if not isinstance(buckets, list):
             return ()
         raw_group_name = group.get("name")
