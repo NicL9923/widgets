@@ -364,3 +364,46 @@ test('an expired reading cannot assert the account is still blocked', () => {
     assert.equal(state.currentProvider(reading, Date.parse(reset) - 1).ordinaryUsageAllowed, false);
     assert.equal(state.currentProvider(reading, Date.parse(reset)).ordinaryUsageAllowed, null);
 });
+
+test('a card leads with the weekly limit and lists every other limit once', () => {
+    const [reading] = parse([provider([
+        {label: '5h', usedPercent: 99, windowDurationMins: 300, isPrimary: true},
+        {label: 'Weekly', usedPercent: 20, windowDurationMins: 10080, isWeeklySummary: true},
+        {label: 'Weekly (Fable)', usedPercent: 60, windowDurationMins: 10080, isWeeklySummary: false},
+    ])]);
+    const {headline, others} = state.splitWindows(reading);
+    assert.equal(headline.label, 'Weekly');
+    assert.deepEqual(Array.from(others, window => window.label), ['5h', 'Weekly (Fable)']);
+});
+
+test('a card without a weekly summary leads with the primary window, and nothing without a reading', () => {
+    const [monthly] = parse([provider([
+        {label: 'Monthly', usedPercent: 30},
+        {label: 'Weekly (Fable)', usedPercent: 60, windowDurationMins: 10080, isWeeklySummary: false},
+    ])]);
+    const split = state.splitWindows(state.currentProvider(monthly, 0, 'Expired'));
+    assert.equal(split.headline.label, 'Monthly');
+    assert.equal(split.others.length, 1);
+
+    const [expiring] = parse([provider([{label: 'Weekly', usedPercent: 30, isWeeklySummary: true,
+        resetsAt: '2026-11-08T12:00:00Z'}])]);
+    const expired = state.currentProvider(expiring, Date.parse('2026-11-08T12:00:00Z'), 'Expired');
+    for (const missing of [expired, parse([provider([])])[0], undefined]) {
+        assert.equal(state.splitWindows(missing).headline, null);
+        assert.equal(state.splitWindows(missing).others.length, 0);
+    }
+});
+
+test('the shared update time is the oldest current reading and ignores stale or missing ones', () => {
+    const reading = (checkedAt, extra) => Object.assign({hasReading: true, stale: false, checkedAt}, extra);
+    assert.equal(state.oldestCheck([
+        reading('2026-11-02T12:05:00Z'),
+        // Earlier than the first despite the later wall-clock time.
+        reading('2026-11-02T14:04:00+02:00'),
+        reading('2026-11-01T00:00:00Z', {stale: true}),
+        reading('2026-11-01T00:00:00Z', {hasReading: false}),
+        reading('not a date'),
+    ]), '2026-11-02T14:04:00+02:00');
+    assert.equal(state.oldestCheck([reading('2026-11-01T00:00:00Z', {stale: true})]), '');
+    assert.equal(state.oldestCheck([]), '');
+});

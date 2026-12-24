@@ -168,6 +168,28 @@ function weeklySummary(windows) {
     }, null);
 }
 
+// Lead with the limit the panel shows. Without a weekly summary, lead with the provider's
+// primary window; the caller always prints the headline's label, so it cannot pass as weekly.
+function splitWindows(provider) {
+    if (!provider || !provider.hasReading || !Array.isArray(provider.windows))
+        return {headline: null, others: []};
+    const headline = weeklySummary(provider.windows)
+        || selectPrimaryWindow(provider.windows, provider.primaryLabel, provider.primaryUsedPercent);
+    const index = provider.windows.indexOf(headline);
+    return {headline: headline, others: provider.windows.filter((_, position) => position !== index)};
+}
+
+// One "updated" time stands for every current reading, so report the oldest. Stale readings
+// carry their own age.
+function oldestCheck(providers) {
+    return providers.reduce(function(oldest, provider) {
+        if (!provider.hasReading || provider.stale || isNaN(Date.parse(provider.checkedAt)))
+            return oldest;
+        return oldest === "" || Date.parse(provider.checkedAt) < Date.parse(oldest)
+            ? provider.checkedAt : oldest;
+    }, "");
+}
+
 function validBankedResets(banked) {
     if (banked === null || banked === undefined)
         return true;
