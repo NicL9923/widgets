@@ -45,28 +45,41 @@ sed -i "s/com.nicl9923.aiusage/$package_id/" "$package_dir/metadata.json"
 fixture_command="sh -c 'sleep $helper_delay; cat $scratch_dir/fixture.json'"
 sed -i "s#\$HOME/.local/bin/ai-usage#$fixture_command#" "$package_dir/contents/config/main.xml"
 if [[ "$no_providers" == 1 ]]; then
-    for provider in Codex Claude Grok; do
+    for provider in Codex Claude Grok Antigravity; do
         sed -i "/name=\"show$provider\"/,/<\\/entry>/ s#<default>true</default>#<default>false</default>#" \
             "$package_dir/contents/config/main.xml"
     done
 fi
 # Capture the item's pixels inside the fixture process. Unlike a compositor screenshot,
 # this cannot include any other application or desktop content.
-sed -i '/id: full/a\    Rectangle { anchors.fill: parent; z: -1; color: Kirigami.Theme.backgroundColor }' \
+sed -i '/id: full/a\    background: Rectangle { color: Kirigami.Theme.backgroundColor }' \
     "$package_dir/contents/ui/FullRepresentation.qml"
 capture_target=root.fullRepresentationItem
 if [[ "$presentation" != full ]]; then
     capture_target=root.compactRepresentationItem
 fi
-python3 -c 'import json, pathlib, sys; lines = ["import QtQuick", "Item {", "    required property Item target", "    visible: false", "    Timer {", "        interval: 6000", "        running: true", "        repeat: false", "        onTriggered: target.grabToImage(function(result) { result.saveToFile(" + json.dumps(sys.argv[1]) + ") })", "    }", "}"]; pathlib.Path(sys.argv[2]).write_text(chr(10).join(lines) + chr(10))' \
-    "$capture_path" "$package_dir/contents/ui/CaptureHook.qml"
+cat > "$package_dir/contents/ui/CaptureHook.qml" <<QML
+import QtQuick
+Item {
+    property Item target
+    visible: false
+    // Count from when the item is on screen, so a slow start cannot produce an early capture.
+    // The delay covers the fixture command and the ring animation.
+    Timer {
+        interval: 2500
+        running: target !== null && target.Window.window !== null
+        onTriggered: target.grabToImage(function(result) { result.saveToFile("$capture_path") })
+    }
+}
+QML
 sed -i "$ i\\    CaptureHook { target: $capture_target }" \
     "$package_dir/contents/ui/main.qml"
 
 kpackagetool6 -t Plasma/Applet -i "$package_dir" >/dev/null
 
 if [[ "$presentation" == full ]]; then
-    plasmawindowed "$package_id" >"$log_file" 2>&1 &
+    # Qt logs to the journal by default, which would hide why a representation failed to load.
+    QT_FORCE_STDERR_LOGGING=1 plasmawindowed "$package_id" >"$log_file" 2>&1 &
     window_pid=$!
 else
     panel_location=top
@@ -79,8 +92,14 @@ else
 fi
 for _ in {1..12}; do
     [[ -s "$capture_path" ]] && break
+    # plasmawindowed is single-instance: run captures one at a time.
+    [[ -n ${window_pid:-} ]] && ! kill -0 "$window_pid" 2>/dev/null && break
     sleep 1
 done
-[[ -s "$capture_path" ]]
+if [[ ! -s "$capture_path" ]]; then
+    [[ -f "$log_file" ]] && cat "$log_file" >&2
+    echo "no capture produced for $label" >&2
+    exit 1
+fi
 cp "$capture_path" "$output_dir/$label.png"
 echo "$output_dir/$label.png"

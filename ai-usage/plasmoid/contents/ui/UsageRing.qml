@@ -45,7 +45,8 @@ Item {
         }
 
         ShapePath {
-            strokeColor: root.ringColor
+            // A round cap would still draw a dot at exactly 0%.
+            strokeColor: root._sweep > 0 ? root.ringColor : "transparent"
             strokeWidth: root.thickness
             fillColor: "transparent"
             capStyle: ShapePath.RoundCap
@@ -59,7 +60,7 @@ Item {
                 sweepAngle: root._sweep
 
                 Behavior on sweepAngle {
-                    NumberAnimation { duration: 400; easing.type: Easing.OutCubic }
+                    NumberAnimation { duration: Kirigami.Units.veryLongDuration; easing.type: Easing.OutCubic }
                 }
             }
         }

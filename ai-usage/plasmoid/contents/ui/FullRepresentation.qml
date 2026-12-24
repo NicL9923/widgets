@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import org.kde.plasma.components as PlasmaComponents
+import org.kde.plasma.core as PlasmaCore
 import org.kde.plasma.extras as PlasmaExtras
 import org.kde.plasma.plasmoid
 import "UsageState.js" as UsageState
@@ -9,26 +10,84 @@ import "UsageState.js" as UsageState
 PlasmaExtras.Representation {
     id: full
 
-    Layout.minimumWidth: Kirigami.Units.gridUnit * 20
-    Layout.minimumHeight: Kirigami.Units.gridUnit * 12
-    Layout.preferredWidth: Kirigami.Units.gridUnit * 24
+    readonly property string lastChecked: UsageState.oldestCheck(
+        root.providers.map(provider => root.providerUsage(provider, root.clockNow)))
+
+    readonly property bool onDesktop: Plasmoid.formFactor === PlasmaCore.Types.Planar
+    readonly property real fittedHeight: content.implicitHeight + full.header.height
+        + scroll.topPadding + scroll.bottomPadding + Kirigami.Units.largeSpacing
+
+    Layout.minimumWidth: Kirigami.Units.gridUnit * 24
+    // Plasma remembers a popup's size, so a remembered height could hide a provider below the
+    // fold. Keep a panel popup tall enough for typical content; desktop widgets resize freely.
+    Layout.minimumHeight: onDesktop
+        ? Kirigami.Units.gridUnit * 12 : Math.min(Kirigami.Units.gridUnit * 25, fittedHeight)
+    Layout.preferredWidth: Kirigami.Units.gridUnit * 28
     // Size the popup to its content, then start scrolling instead of growing further.
-    Layout.preferredHeight: Math.min(Kirigami.Units.gridUnit * 30,
-                                     content.implicitHeight + full.header.height
-                                         + Kirigami.Units.gridUnit * 2)
+    Layout.preferredHeight: Math.min(Kirigami.Units.gridUnit * 36, fittedHeight)
 
     header: PlasmaExtras.PlasmoidHeading {
         RowLayout {
             anchors.fill: parent
+            spacing: Kirigami.Units.smallSpacing
 
             Kirigami.Heading {
-                Layout.fillWidth: true
+                Layout.leftMargin: Kirigami.Units.smallSpacing
                 level: 2
                 text: i18n("AI Usage")
+            }
+
+            PlasmaComponents.Label {
+                Layout.fillWidth: true
+                Layout.leftMargin: Kirigami.Units.smallSpacing
                 elide: Text.ElideRight
+                font: Kirigami.Theme.smallFont
+                opacity: 0.7
+                text: full.lastChecked === "" ? "" : root.updatedText({checkedAt: full.lastChecked, stale: false})
+
+                HoverTip {
+                    text: root.formatReset(full.lastChecked)
+                }
             }
 
             PlasmaComponents.ToolButton {
+                id: panelButton
+
+                // A widget placed on the desktop has no panel entry to choose.
+                visible: root.anyProviderEnabled && !full.onDesktop
+                icon.name: "view-visible"
+                display: PlasmaComponents.AbstractButton.IconOnly
+                text: i18n("Choose what the panel shows")
+                down: pressed || panelMenu.visible
+                onClicked: panelMenu.visible ? panelMenu.close() : panelMenu.popup(panelButton, 0, height)
+
+                PlasmaComponents.ToolTip.text: text
+                PlasmaComponents.ToolTip.visible: hovered && !panelMenu.visible
+                PlasmaComponents.ToolTip.delay: Kirigami.Units.toolTipDelay
+
+                PlasmaComponents.Menu {
+                    id: panelMenu
+
+                    closePolicy: PlasmaComponents.Popup.CloseOnEscape | PlasmaComponents.Popup.CloseOnPressOutsideParent
+
+                    Repeater {
+                        model: root.providers
+
+                        PlasmaComponents.MenuItem {
+                            required property var modelData
+
+                            text: i18n("Show %1 in panel", modelData.displayName)
+                            checkable: true
+                            checked: Plasmoid.configuration[modelData.panelKey]
+                            onToggled: Plasmoid.configuration[modelData.panelKey] = checked
+                        }
+                    }
+                }
+            }
+
+            PlasmaComponents.ToolButton {
+                id: refreshButton
+
                 icon.name: "view-refresh"
                 display: PlasmaComponents.AbstractButton.IconOnly
                 text: i18n("Refresh now")
@@ -38,14 +97,22 @@ PlasmaExtras.Representation {
                 PlasmaComponents.ToolTip.text: text
                 PlasmaComponents.ToolTip.visible: hovered
                 PlasmaComponents.ToolTip.delay: Kirigami.Units.toolTipDelay
-            }
 
-            PlasmaComponents.BusyIndicator {
-                Layout.preferredWidth: Kirigami.Units.iconSizes.small
-                Layout.preferredHeight: Kirigami.Units.iconSizes.small
-                visible: root.busy
-                running: visible
-                Accessible.name: i18n("Refreshing usage")
+                // Swap the glyph for the spinner in place, so nothing in the header moves.
+                Binding {
+                    target: refreshButton.contentItem
+                    property: "opacity"
+                    value: root.busy ? 0 : 1
+                }
+
+                PlasmaComponents.BusyIndicator {
+                    anchors.centerIn: parent
+                    width: Kirigami.Units.iconSizes.small
+                    height: width
+                    visible: root.busy
+                    running: visible
+                    Accessible.name: i18n("Refreshing usage")
+                }
             }
         }
     }
@@ -53,27 +120,32 @@ PlasmaExtras.Representation {
     contentItem: PlasmaComponents.ScrollView {
         id: scroll
 
-        contentWidth: availableWidth
+        readonly property Item scrollBar: PlasmaComponents.ScrollBar.vertical
+
+        // The scroll bar overlays the content, so keep the cards clear of it.
+        contentWidth: availableWidth - (scrollBar && scrollBar.visible ? scrollBar.width : 0)
         // Size hints come from the Layout properties above; deriving them from the content
         // here as well would loop, since the content is sized to the available space.
         implicitWidth: 0
         implicitHeight: 0
 
-        leftPadding: Kirigami.Units.largeSpacing
-        rightPadding: Kirigami.Units.largeSpacing
+        leftPadding: Kirigami.Units.smallSpacing
+        rightPadding: Kirigami.Units.smallSpacing
         topPadding: Kirigami.Units.smallSpacing
-        bottomPadding: Kirigami.Units.largeSpacing
+        bottomPadding: Kirigami.Units.smallSpacing
 
         ColumnLayout {
             id: content
 
             width: scroll.contentWidth
-            spacing: Kirigami.Units.largeSpacing
+            spacing: Kirigami.Units.smallSpacing
 
             PlasmaComponents.Label {
                 Layout.fillWidth: true
+                Layout.margins: Kirigami.Units.smallSpacing
                 visible: root.helperError !== ""
                 wrapMode: Text.WordWrap
+                textFormat: Text.PlainText
                 color: Kirigami.Theme.negativeTextColor
                 text: root.helperError
             }
@@ -81,238 +153,12 @@ PlasmaExtras.Representation {
             Repeater {
                 model: root.providers
 
-                ColumnLayout {
-                    id: providerCard
-
+                ProviderCard {
                     required property var modelData
-                    readonly property var usage: root.providerUsage(modelData, root.clockNow)
-                    readonly property bool hasReading: usage.hasReading === true
 
                     Layout.fillWidth: true
-                    spacing: Kirigami.Units.smallSpacing
-
-                    RowLayout {
-                        Layout.fillWidth: true
-
-                        Kirigami.Icon {
-                            Layout.preferredWidth: Kirigami.Units.iconSizes.small
-                            Layout.preferredHeight: Kirigami.Units.iconSizes.small
-                            visible: source.toString() !== ""
-                            source: root.providerMark(modelData.id)
-                            color: Kirigami.Theme.textColor
-                            isMask: true
-                        }
-
-                        Kirigami.Heading {
-                            Layout.fillWidth: true
-                            level: 4
-                            text: modelData.displayName
-                            elide: Text.ElideRight
-                            Accessible.description: root.providerSummary(providerCard.usage)
-                        }
-
-                        PlasmaComponents.Switch {
-                            text: i18n("Show weekly in panel")
-                            Accessible.name: i18n("Show weekly in panel (%1)", providerCard.modelData.displayName)
-                            checked: Plasmoid.configuration[providerCard.modelData.panelKey]
-                            onToggled: Plasmoid.configuration[providerCard.modelData.panelKey] = checked
-                        }
-                    }
-
-                    PlasmaComponents.Label {
-                        Layout.fillWidth: true
-                        visible: providerCard.hasReading
-                        horizontalAlignment: Text.AlignRight
-                        font: Kirigami.Theme.smallFont
-                        opacity: usage.stale ? 0.6 : 0.7
-                        text: root.updatedText(usage)
-
-                        MouseArea {
-                            id: updatedHover
-
-                            anchors.fill: parent
-                            acceptedButtons: Qt.NoButton
-                            hoverEnabled: true
-
-                            PlasmaComponents.ToolTip {
-                                text: root.formatReset(providerCard.usage.checkedAt)
-                                visible: updatedHover.containsMouse && text !== ""
-                                delay: Kirigami.Units.toolTipDelay
-                            }
-                        }
-                    }
-
-                    PlasmaComponents.Label {
-                        Layout.fillWidth: true
-                        visible: usage.ordinaryUsageAllowed === false
-                        text: i18n("Included usage unavailable")
-                        wrapMode: Text.WordWrap
-                        color: Kirigami.Theme.negativeTextColor
-                        opacity: usage.stale ? 0.6 : 1
-                    }
-
-                    PlasmaComponents.Label {
-                        Layout.fillWidth: true
-                        visible: root.loaded && (!providerCard.hasReading || !!usage.error)
-                        wrapMode: Text.WordWrap
-                        font: Kirigami.Theme.smallFont
-                        color: Kirigami.Theme.negativeTextColor
-                        text: usage.error || i18n("Unavailable")
-                    }
-
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        Layout.topMargin: Kirigami.Units.largeSpacing
-                        visible: providerCard.hasReading && !!usage.bankedResets
-                        opacity: usage.stale ? 0.6 : 1
-                        spacing: 0
-
-                        RowLayout {
-                            Layout.fillWidth: true
-
-                            PlasmaComponents.Label {
-                                Layout.fillWidth: true
-                                text: i18n("Banked resets")
-                            }
-
-                            PlasmaComponents.Label {
-                                text: providerCard.usage.bankedResets
-                                    ? i18n("%1 available", providerCard.usage.bankedResets.availableCount)
-                                    : ""
-                                color: Kirigami.Theme.highlightColor
-                            }
-                        }
-
-                        Repeater {
-                            model: providerCard.usage.bankedResets ? providerCard.usage.bankedResets.credits : []
-
-                            PlasmaComponents.Label {
-                                required property var modelData
-
-                                Layout.fillWidth: true
-                                horizontalAlignment: Text.AlignRight
-                                font: Kirigami.Theme.smallFont
-                                opacity: 0.7
-                                text: {
-                                    const expiry = root.formatReset(modelData.expiresAt);
-                                    return expiry === ""
-                                        ? modelData.title
-                                        : i18n("%1 · expires %2", modelData.title, expiry);
-                                }
-
-                                MouseArea {
-                                    id: expiryHover
-
-                                    anchors.fill: parent
-                                    acceptedButtons: Qt.NoButton
-                                    hoverEnabled: true
-
-                                    PlasmaComponents.ToolTip {
-                                        text: root.formatReset(modelData.expiresAt)
-                                        visible: expiryHover.containsMouse && text !== ""
-                                        delay: Kirigami.Units.toolTipDelay
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    Repeater {
-                        model: providerCard.hasReading ? providerCard.usage.windows : []
-
-                        ColumnLayout {
-                            required property var modelData
-
-                            Layout.fillWidth: true
-                            Layout.topMargin: Kirigami.Units.largeSpacing
-                            opacity: providerCard.usage.stale ? 0.6 : 1
-                            spacing: 0
-
-                            RowLayout {
-                                Layout.fillWidth: true
-
-                                PlasmaComponents.Label {
-                                    Layout.fillWidth: true
-                                    elide: Text.ElideRight
-                                    text: modelData.label
-                                }
-
-                                PlasmaComponents.Label {
-                                    text: i18n("%1% left", Math.round(UsageState.remainingPercent(modelData.usedPercent)))
-                                    color: root.usageColor(modelData.usedPercent)
-                                }
-                            }
-
-                            PlasmaComponents.ProgressBar {
-                                Layout.fillWidth: true
-                                from: 0
-                                to: 100
-                                value: UsageState.remainingPercent(modelData.usedPercent)
-
-                                Accessible.role: Accessible.ProgressBar
-                                Accessible.name: modelData.label
-                                Accessible.description: root.windowSummary(modelData)
-                            }
-
-                            RowLayout {
-                                Layout.fillWidth: true
-
-                                PlasmaComponents.Label {
-                                    Layout.fillWidth: true
-                                    visible: text !== ""
-                                    text: root.windowWarning(modelData)
-                                    wrapMode: Text.WordWrap
-                                    font: Kirigami.Theme.smallFont
-                                    color: modelData.rateLimitReachedType
-                                        ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.neutralTextColor
-                                }
-
-                                PlasmaComponents.Label {
-                                    Layout.fillWidth: true
-                                    visible: text !== ""
-                                    horizontalAlignment: Text.AlignRight
-                                    wrapMode: Text.WordWrap
-                                    font: Kirigami.Theme.smallFont
-                                    opacity: 0.7
-                                    text: root.resetText(modelData.resetsAt)
-
-                                    MouseArea {
-                                        id: resetHover
-
-                                        anchors.fill: parent
-                                        acceptedButtons: Qt.NoButton
-                                        hoverEnabled: true
-
-                                        PlasmaComponents.ToolTip {
-                                            text: root.formatReset(modelData.resetsAt)
-                                            visible: resetHover.containsMouse && text !== ""
-                                            delay: Kirigami.Units.toolTipDelay
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    Kirigami.UrlButton {
-                        readonly property var resetsInfo: root.resetsInfo(modelData.id)
-
-                        Layout.topMargin: Kirigami.Units.smallSpacing
-                        visible: resetsInfo !== null
-                        url: resetsInfo ? resetsInfo.url : ""
-                        text: resetsInfo ? i18n(resetsInfo.label) : ""
-                        font: Kirigami.Theme.smallFont
-                    }
+                    provider: modelData
                 }
-            }
-
-            PlasmaExtras.PlaceholderMessage {
-                Layout.fillWidth: true
-                Layout.topMargin: Kirigami.Units.gridUnit * 2
-                visible: root.anyProviderEnabled && !root.loaded
-                iconName: "speedometer"
-                text: i18n("Loading usage")
-                explanation: i18n("Checking your configured providers…")
             }
 
             PlasmaExtras.PlaceholderMessage {

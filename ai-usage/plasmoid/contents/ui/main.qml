@@ -66,6 +66,11 @@ PlasmoidItem {
         return Kirigami.Theme.highlightColor;
     }
 
+    // Numbers stay in the text color until they need attention.
+    function valueColor(percent) {
+        return UsageState.usageLevel(percent) === "normal" ? Kirigami.Theme.textColor : usageColor(percent);
+    }
+
     // Provider marks are bundled per id; anything unrecognized simply gets no mark.
     function providerMark(providerId) {
         const path = UsageState.providerMarkPath(providerId);

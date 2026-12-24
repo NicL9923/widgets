@@ -8,7 +8,7 @@ Claude Code, Codex, Grok, and Antigravity subscription usage in your KDE Plasma 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](../LICENSE)
 [![Plasma 6](https://img.shields.io/badge/Plasma-6-1d99f3.svg)](https://kde.org/plasma-desktop/)
 
-![Claude and Antigravity quota left in the Plasma popup](docs/ai-usage.png)
+![A card per provider with weekly quota left, reset time, and other limits in the Plasma popup](docs/ai-usage.png)
 
 </div>
 
@@ -129,7 +129,10 @@ Automatic checks request the banked reset count. Use **Refresh now** for reset d
 Right-click the widget and choose **Configure AI Usage** to select providers, change the
 refresh interval, or show provider names. Middle-click the widget to refresh immediately.
 
-In the popup, use **Show weekly in panel** to hide or restore each provider's panel entry.
+Each card in the popup leads with the weekly limit the panel shows, then lists the provider's
+other limits. Without a weekly limit, it leads with the provider's primary limit.
+
+In the popup header, use the eye button to hide or restore each provider's panel entry.
 Hidden entries remain in the popup and keep refreshing. Antigravity uses the
 [official Antigravity icon](https://antigravity.google/press).
 
