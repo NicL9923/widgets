@@ -26,6 +26,15 @@ PlasmaExtras.Representation {
     // Size the popup to its content, then start scrolling instead of growing further.
     Layout.preferredHeight: Math.min(Kirigami.Units.gridUnit * 36, fittedHeight)
 
+    // Hiding the popup sends the menu no outside press, so it would still be open next time.
+    Connections {
+        target: root
+        function onExpandedChanged() {
+            if (!root.expanded)
+                panelMenu.close();
+        }
+    }
+
     header: PlasmaExtras.PlasmoidHeading {
         RowLayout {
             anchors.fill: parent
@@ -59,6 +68,7 @@ PlasmaExtras.Representation {
                 display: PlasmaComponents.AbstractButton.IconOnly
                 text: i18n("Choose what the panel shows")
                 down: pressed || panelMenu.visible
+                onVisibleChanged: if (!visible) panelMenu.close()
                 onClicked: panelMenu.visible ? panelMenu.close() : panelMenu.popup(panelButton, 0, height)
 
                 PlasmaComponents.ToolTip.text: text
@@ -120,17 +130,19 @@ PlasmaExtras.Representation {
     contentItem: PlasmaComponents.ScrollView {
         id: scroll
 
+        // The scroll bar overlays the content, so keep the cards clear of it on whichever side
+        // the layout direction puts it.
         readonly property Item scrollBar: PlasmaComponents.ScrollBar.vertical
+        readonly property real scrollBarSpace: scrollBar && scrollBar.visible ? scrollBar.width : 0
 
-        // The scroll bar overlays the content, so keep the cards clear of it.
-        contentWidth: availableWidth - (scrollBar && scrollBar.visible ? scrollBar.width : 0)
+        contentWidth: availableWidth
         // Size hints come from the Layout properties above; deriving them from the content
         // here as well would loop, since the content is sized to the available space.
         implicitWidth: 0
         implicitHeight: 0
 
-        leftPadding: Kirigami.Units.smallSpacing
-        rightPadding: Kirigami.Units.smallSpacing
+        leftPadding: Kirigami.Units.smallSpacing + (mirrored ? scrollBarSpace : 0)
+        rightPadding: Kirigami.Units.smallSpacing + (mirrored ? 0 : scrollBarSpace)
         topPadding: Kirigami.Units.smallSpacing
         bottomPadding: Kirigami.Units.smallSpacing
 

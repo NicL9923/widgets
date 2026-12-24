@@ -28,12 +28,12 @@ Rectangle {
         || !!(headline && headline.rateLimitReachedType)
 
     // The helper's own failure is reported once above the cards, not repeated in each.
+    readonly property string cardError: root.helperError === "" && usage.error ? usage.error : ""
     readonly property string notice: {
         if (!root.loaded)
             return "";
-        const error = root.helperError === "" && usage.error ? usage.error : "";
         const age = usage.stale ? root.updatedText(usage) : "";
-        return [age, error].filter(text => text !== "").join(" · ");
+        return [age, cardError].filter(text => text !== "").join(" · ");
     }
 
     implicitHeight: body.implicitHeight + Kirigami.Units.largeSpacing * 2
@@ -147,7 +147,7 @@ Rectangle {
                     wrapMode: Text.WordWrap
                     textFormat: Text.PlainText
                     font: Kirigami.Theme.smallFont
-                    color: card.usage.error ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.textColor
+                    color: card.cardError !== "" ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.textColor
                     text: card.notice
                 }
             }
