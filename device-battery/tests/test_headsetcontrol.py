@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
+
+import pytest
 
 from device_battery import headsetcontrol
 
@@ -84,3 +87,18 @@ def test_captured_headset_reading() -> None:
         False,
     )
     assert 0 <= device.percent <= 100
+
+
+def test_invalid_utf8_output_fails_closed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_bin = tmp_path / "headsetcontrol"
+    fake_bin.write_text(
+        f"#!{sys.executable}\nimport sys\nsys.stdout.buffer.write(b'\\xff')\n",
+        encoding="utf-8",
+    )
+    fake_bin.chmod(0o755)
+    monkeypatch.setattr(headsetcontrol.shutil, "which", lambda _name: str(fake_bin))
+
+    result = headsetcontrol.read()
+    assert result.devices == ()
+    assert result.error is not None
+    assert "UTF-8" in result.error.message

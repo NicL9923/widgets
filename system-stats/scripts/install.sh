@@ -9,7 +9,7 @@ command -v kpackagetool6 >/dev/null || { echo "kpackagetool6 not found (install 
 busctl --user status org.kde.ksystemstats1 >/dev/null 2>&1 \
   || echo "    ksystemstats is not running; install ksystemstats (Fedora: dnf install ksystemstats)"
 
-if kpackagetool6 -t Plasma/Applet -l 2>/dev/null | grep -qx "$applet_id"; then
+if kpackagetool6 -t Plasma/Applet -l 2>/dev/null | grep -x "$applet_id" >/dev/null; then
   kpackagetool6 -t Plasma/Applet -u "${widget_root}/plasmoid"
 else
   kpackagetool6 -t Plasma/Applet -i "${widget_root}/plasmoid"

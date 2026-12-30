@@ -34,6 +34,7 @@ from ai_usage.providers import (  # noqa: E402
     PROVIDER_CLIS,
 )
 
+STRICT_SWIFT_FLAGS: tuple[str, ...] = ("-strict-concurrency=complete", "-warnings-as-errors")
 PYTHON_ISOLATION_ENV: dict[str, str] = {
     "PYTHONDONTWRITEBYTECODE": "1",
     "PYTHONNOUSERSITE": "1",
@@ -144,6 +145,11 @@ def main() -> None:
     )
     parser.add_argument("--no-open", action="store_true", help="Do not launch after installation.")
     parser.add_argument("--output", type=Path, help="App destination. Default: build/AI Usage.app.")
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="Enable strict concurrency checking and treat Swift warnings as errors.",
+    )
     args = parser.parse_args()
     if sys.platform != "darwin":
         parser.error("The menu bar app must be built on macOS.")
@@ -184,12 +190,14 @@ def main() -> None:
         resources = contents / "Resources"
         binaries.mkdir(parents=True)
         resources.mkdir()
+        strict_flags = STRICT_SWIFT_FLAGS if args.strict else ()
         subprocess.run(
             [
                 "/usr/bin/xcrun",
                 "swiftc",
                 "-parse-as-library",
                 "-O",
+                *strict_flags,
                 "-target",
                 f"{platform.machine()}-apple-macosx14.0",
                 "-module-cache-path",
@@ -244,6 +252,7 @@ def main() -> None:
                 [
                     "/usr/bin/xcrun",
                     "swiftc",
+                    *strict_flags,
                     "-module-cache-path",
                     str(build / "swift-module-cache"),
                     str(repo / "macos/install/InstallSupport.swift"),

@@ -114,7 +114,7 @@ def test_verify_install_strips_caller_environment_overrides(installer, bundle, m
     monkeypatch.setenv("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1")
     monkeypatch.setenv("GEMINI_HOME", str(app.parent / "agent-harness-gemini"))
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-caller-secret")
-    monkeypatch.setenv("LC_CTYPE", "UTF-8")
+    monkeypatch.setenv("LC_TIME", "C")
     config["environment"] = {
         "CODEX_HOME": "/custom/codex",
         "ANTHROPIC_API_KEY": "sk-config-secret",
@@ -125,7 +125,7 @@ def test_verify_install_strips_caller_environment_overrides(installer, bundle, m
         "assert 'GEMINI_HOME' not in os.environ\n"
         "assert 'ANTHROPIC_API_KEY' not in os.environ\n"
         "assert os.environ['CODEX_HOME'] == '/custom/codex'\n"
-        "assert os.environ['LC_CTYPE'] == 'UTF-8'\n"
+        "assert os.environ['LC_TIME'] == 'C'\n"
         "assert os.environ.get('HOME')\n"
         'print(\'{"version":1,"providers":[]}\')\n',
         encoding="utf-8",

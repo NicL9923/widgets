@@ -3,8 +3,33 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import TypedDict
 
 CONTRACT_VERSION = 1
+
+
+class DevicePayload(TypedDict):
+    id: str
+    name: str
+    kind: str
+    percent: int | None
+    charging: bool
+    source: str
+    asleep: bool
+    updatedAt: str | None
+
+
+class ErrorPayload(TypedDict):
+    source: str
+    message: str
+
+
+class Payload(TypedDict):
+    version: int
+    checkedAt: str
+    devices: list[DevicePayload]
+    errors: list[ErrorPayload]
+
 
 # Kinds the plasmoid has icons for. Anything else renders as "other".
 KINDS = ("headset", "headphones", "earbuds", "mouse", "keyboard", "gamepad", "speaker", "other")
@@ -33,7 +58,7 @@ class Device:
     asleep: bool = False
     updated_at: str | None = None
 
-    def to_json(self) -> dict[str, object]:
+    def to_json(self) -> DevicePayload:
         return {
             "id": self.id,
             "name": self.name,
@@ -51,7 +76,7 @@ class SourceError:
     source: str
     message: str
 
-    def to_json(self) -> dict[str, str]:
+    def to_json(self) -> ErrorPayload:
         return {"source": self.source, "message": self.message}
 
 

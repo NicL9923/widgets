@@ -679,7 +679,7 @@ def test_old_cache_reprobes_to_identify_weekly_windows():
     assert probe.calls == [["codex"]]
 
 
-@pytest.mark.parametrize("flag,duration", [("yes", 10080), (True, 300)])
+@pytest.mark.parametrize(("flag", "duration"), [("yes", 10080), (True, 300)])
 def test_invalid_weekly_metadata_does_not_hide_other_cached_providers(flag, duration):
     entry = usage("codex", 42, NOW).to_dict()
     entry["windows"][0].update(isWeeklySummary=flag, windowDurationMins=duration)

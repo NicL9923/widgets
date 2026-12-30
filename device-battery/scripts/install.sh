@@ -15,7 +15,7 @@ command -v kpackagetool6 >/dev/null || { echo "kpackagetool6 not found (install 
 echo "==> Installing helper to ${helper}"
 mkdir -p "$bin_dir" "$lib_dir"
 staged="$(mktemp -d "${lib_dir}/.device_battery.XXXXXX")"
-cp -r "${widget_root}/src/device_battery/." "$staged"
+cp -R "${widget_root}/src/device_battery/." "$staged"
 rm -rf "${staged}/__pycache__" "${lib_dir}/device_battery"
 mv "$staged" "${lib_dir}/device_battery"
 revision="$(git -C "$widget_root" describe --always --dirty 2>/dev/null || echo unknown)"
@@ -42,7 +42,7 @@ echo "==> Checking helper"
 "$helper" --plain
 
 echo "==> Installing plasmoid"
-if kpackagetool6 -t Plasma/Applet -l 2>/dev/null | grep -qx "$applet_id"; then
+if kpackagetool6 -t Plasma/Applet -l 2>/dev/null | grep -x "$applet_id" >/dev/null; then
   kpackagetool6 -t Plasma/Applet -u "${widget_root}/plasmoid"
 else
   kpackagetool6 -t Plasma/Applet -i "${widget_root}/plasmoid"

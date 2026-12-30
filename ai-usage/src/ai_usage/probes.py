@@ -19,7 +19,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -127,7 +127,7 @@ def _run_isolated_command(
                 timed_out = True
                 break
             for key, _ in ready:
-                chunk = os.read(key.fileobj.fileno(), 65536)
+                chunk = os.read(key.fd, 65536)
                 if not chunk:
                     selector.unregister(key.fileobj)
                     continue
@@ -246,7 +246,7 @@ def _purge_claude_session(session_id: str | None, probe_cwd: Path, preexisting: 
 
 
 @contextmanager
-def _probe_workspace() -> Iterator[Path]:
+def _probe_workspace() -> Generator[Path]:
     with tempfile.TemporaryDirectory(prefix="ai-usage-probe-") as raw:
         yield Path(raw).resolve()
 
@@ -553,7 +553,9 @@ def probe_codex(
         checked_at,
         windows,
         banked_resets=parse_codex_banked_resets(result),
-        ordinary_usage_allowed=result.get("ordinaryUsageAllowed"),
+        ordinary_usage_allowed=(
+            result.get("ordinaryUsageAllowed") if isinstance(result, dict) else None
+        ),
     )
 
 
@@ -806,9 +808,11 @@ def probe_all(
 
     def run(provider_id: str) -> None:
         try:
-            options = {"background": True} if background and provider_id == CODEX_ID else {}
-            results[provider_id] = PROBES[provider_id](timeout=timeout, **options)
-        except Exception as error:  # a probe must never crash the widget
+            if background and provider_id == CODEX_ID:
+                results[provider_id] = probe_codex(timeout=timeout, background=True)
+            else:
+                results[provider_id] = PROBES[provider_id](timeout=timeout)
+        except Exception as error:  # noqa: BLE001 - a probe must never crash the widget
             results[provider_id] = failed(
                 provider_id,
                 PROVIDER_NAMES.get(provider_id, provider_id),

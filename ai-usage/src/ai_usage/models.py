@@ -7,7 +7,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
 
-from .providers import CONTRACT_VERSION as CONTRACT_VERSION
+from .providers import CONTRACT_VERSION as CONTRACT_VERSION  # noqa: PLC0414 - re-export public contract version
 
 SESSION_WINDOW_MINS = 5 * 60
 WEEKLY_WINDOW_MINS = 7 * 24 * 60

@@ -27,7 +27,7 @@ command -v kpackagetool6 >/dev/null || { echo "kpackagetool6 not found (install 
 echo "==> Installing helper to ${helper}"
 mkdir -p "$bin_dir" "$lib_dir"
 staged="$(mktemp -d "${lib_dir}/.ai_usage.XXXXXX")"
-cp -r "${repo_root}/src/ai_usage/." "$staged"
+cp -R "${repo_root}/src/ai_usage/." "$staged"
 rm -rf "${staged}/__pycache__"
 rm -rf "${lib_dir}/ai_usage"
 mv "$staged" "${lib_dir}/ai_usage"
@@ -43,7 +43,7 @@ echo "==> Verifying helper"
 "$helper" --plain >/dev/null || echo "    (helper ran but reported no usage; check that you are signed in)"
 
 echo "==> Installing plasmoid"
-if kpackagetool6 -t Plasma/Applet -l 2>/dev/null | grep -qx "$applet_id"; then
+if kpackagetool6 -t Plasma/Applet -l 2>/dev/null | grep -x "$applet_id" >/dev/null; then
   kpackagetool6 -t Plasma/Applet -u "${repo_root}/plasmoid"
 else
   kpackagetool6 -t Plasma/Applet -i "${repo_root}/plasmoid"

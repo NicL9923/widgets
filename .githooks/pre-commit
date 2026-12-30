@@ -3,7 +3,10 @@
 # Enable with: git config core.hooksPath .githooks
 set -euo pipefail
 
-mapfile -t staged < <(git diff --cached --name-only --diff-filter=ACMR -- '*.py')
+staged=()
+while IFS= read -r -d '' path; do
+  staged+=("$path")
+done < <(git diff --cached --name-only -z --diff-filter=ACMR -- '*.py')
 [[ ${#staged[@]} -eq 0 ]] && exit 0
 
 if [[ -x .venv/bin/ruff ]]; then
@@ -12,6 +15,20 @@ elif command -v ruff >/dev/null; then
   ruff=ruff
 else
   echo "pre-commit: ruff not found; skipping" >&2
+  exit 0
+fi
+
+if ! git diff --quiet -- "${staged[@]}"; then
+  echo "pre-commit: staged Python files have unstaged edits; stage or stash them first:" >&2
+  git diff --name-only -- "${staged[@]}" >&2
+  exit 1
+fi
+
+# `git commit <path>` uses a temporary index; avoid rewriting files into it because
+# `git add` would not update the real index, leaving the file half-staged afterward.
+if [[ "${GIT_INDEX_FILE:-}" == */next-index-* ]]; then
+  "$ruff" format --check -- "${staged[@]}"
+  "$ruff" check -- "${staged[@]}"
   exit 0
 fi
 

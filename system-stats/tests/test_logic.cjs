@@ -113,3 +113,51 @@ test('a missing sample prints a dash, a real zero prints zero', () => {
     assert.equal(logic.formatPercentPrecise(NaN), '–');
     assert.equal(logic.formatPercentPrecise(0), '0.0%');
 });
+
+function qmlFiles(dir) {
+    const files = [];
+    for (const entry of fs.readdirSync(dir, {withFileTypes: true})) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory())
+            files.push(...qmlFiles(full));
+        else if (entry.name.endsWith('.qml'))
+            files.push(full);
+    }
+    return files;
+}
+
+test('every QML reference into StatsLogic.js exists on the loaded library', () => {
+    const uiDir = path.join(__dirname, '../plasmoid/contents/ui');
+    const importRe = /\bimport\s+["'](?:[^"']*\/)?StatsLogic\.js["']\s+as\s+([A-Za-z_$][A-Za-z0-9_$]*)/g;
+    const missing = [];
+    let importedFiles = 0;
+    let references = 0;
+
+    for (const file of qmlFiles(uiDir)) {
+        const source = fs.readFileSync(file, 'utf8').replace(
+            /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\/\/[^\n]*|\/\*[\s\S]*?\*\//g,
+            match => (match.startsWith('/') ? match.replace(/[^\n]/g, ' ') : match)
+        );
+        const aliases = Array.from(source.matchAll(importRe), match => match[1]);
+        if (aliases.length === 0)
+            continue;
+        importedFiles += 1;
+        const refRe = new RegExp(
+            `"(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*'|(?<![.\\w$])(${aliases.join('|')})\\s*\\.\\s*([A-Za-z_$][A-Za-z0-9_$]*)`,
+            'g'
+        );
+        for (const match of source.matchAll(refRe)) {
+            if (!match[2])
+                continue;
+            references += 1;
+            if (!Object.prototype.hasOwnProperty.call(logic, match[2])) {
+                const line = source.slice(0, match.index).split('\n').length;
+                missing.push(`${path.relative(uiDir, file)}:${line}: ${match[1]}.${match[2]}`);
+            }
+        }
+    }
+
+    assert.ok(importedFiles > 0, 'expected at least one QML file importing StatsLogic.js');
+    assert.ok(references > 0, 'expected at least one StatsLogic reference in QML');
+    assert.deepEqual(missing, []);
+});
