@@ -87,13 +87,17 @@ for sample in cases {
 print("macOS contract tests passed, including \(cases.count) shared cases")
 
 // Exercise the actual Process bridge, including a valid unavailable report (exit 1)
-// and the environment used when launched from Finder with no terminal PATH.
+// and isolation from caller shell/agent overrides (e.g. AGY_CLI_FORCE_FILE_TOKEN_STORAGE).
+setenv("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1", 1)
+setenv("GEMINI_HOME", "/tmp/agent-harness-gemini", 1)
+setenv("ANTHROPIC_API_KEY", "leaked-from-caller", 1)
+setenv("LC_CTYPE", "UTF-8", 1)
 let scratch = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()
     .appendingPathComponent("helper-test-" + UUID().uuidString)
 try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
 defer { try? FileManager.default.removeItem(at: scratch) }
 let helper = scratch.appendingPathComponent("fake-python")
-let script = "#!/bin/sh\n[ \"$PYTHONSAFEPATH\" = 1 ] || exit 12\n[ \"$PYTHONDONTWRITEBYTECODE\" = 1 ] || exit 9\n[ \"$CODEX_HOME\" = /custom/codex ] || exit 10\n[ \"$ANTHROPIC_API_KEY\" != not-an-api-key ] || exit 11\n[ \"$PATH\" = /usr/bin:/bin ] || exit 7\n[ \"$1\" = -m ] || exit 8\nprintf '%s' '" + emptyPayload + "'\nexit 1\n"
+let script = "#!/bin/sh\n[ \"$PYTHONSAFEPATH\" = 1 ] || exit 12\n[ \"$PYTHONDONTWRITEBYTECODE\" = 1 ] || exit 9\n[ \"$CODEX_HOME\" = /custom/codex ] || exit 10\n[ -z \"$ANTHROPIC_API_KEY\" ] || exit 11\n[ -z \"$AGY_CLI_FORCE_FILE_TOKEN_STORAGE\" ] || exit 13\n[ -z \"$GEMINI_HOME\" ] || exit 14\n[ -n \"$HOME\" ] || exit 15\n[ \"$LC_CTYPE\" = UTF-8 ] || exit 16\n[ \"$PATH\" = /usr/bin:/bin ] || exit 7\n[ \"$1\" = -m ] || exit 8\nprintf '%s' '" + emptyPayload + "'\nexit 1\n"
 try script.write(to: helper, atomically: true, encoding: .utf8)
 try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: helper.path)
 let config = HelperConfiguration(python: helper.path, path: "/usr/bin:/bin",

@@ -12,6 +12,20 @@ CRITICAL_PERCENT = 85
 
 MARK_PREFIX = "aiusage-mark-"
 
+# Minimal macOS session variables kept when launching the app or its bundled helper.
+# Locale LC_* variables are also preserved alongside these keys.
+MACOS_BASE_ENV_VARS: tuple[str, ...] = (
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "TMPDIR",
+    "LANG",
+    "TZ",
+    "SSH_AUTH_SOCK",
+    "__CF_USER_TEXT_ENCODING",
+)
+
 # Configuration path env vars forwarded into the bundled macOS helper (never API keys).
 FORWARDED_ENV_VARS: tuple[str, ...] = (
     "CODEX_HOME",

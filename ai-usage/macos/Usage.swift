@@ -186,6 +186,10 @@ func parseTimestamp(_ value: String) -> Date? {
 }
 
 struct HelperConfiguration: Codable {
+    static let baseEnvironmentKeys = [
+        "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "TZ",
+        "SSH_AUTH_SOCK", "__CF_USER_TEXT_ENCODING",
+    ]
     static let forwardedEnvironmentKeys = [
         "CODEX_HOME", "CLAUDE_CONFIG_DIR", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
     ]
@@ -209,7 +213,11 @@ func readUsage(resources: URL, providers: [String], refresh: Bool) throws -> Usa
     process.arguments = ["-m", "ai_usage", "--timeout", "20"]
         + providers.flatMap { ["--provider", $0] }
         + (refresh ? ["--refresh"] : [])
-    var environment = ProcessInfo.processInfo.environment
+    var environment: [String: String] = [:]
+    for (key, value) in ProcessInfo.processInfo.environment
+    where HelperConfiguration.baseEnvironmentKeys.contains(key) || key.hasPrefix("LC_") {
+        environment[key] = value
+    }
     // Only saved configuration paths, never a captured shell environment or API keys.
     for key in HelperConfiguration.forwardedEnvironmentKeys {
         if let value = config.environment?[key] { environment[key] = value }

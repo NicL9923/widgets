@@ -23,6 +23,7 @@ from ai_usage.providers import (
     CRITICAL_PERCENT,
     ELEVATED_PERCENT,
     FORWARDED_ENV_VARS,
+    MACOS_BASE_ENV_VARS,
     MARK_PREFIX,
     PLASMOID_ID,
     PROVIDER_IDS,
@@ -144,6 +145,13 @@ def test_macos_swift_constants_match_python_registry() -> None:
     assert int(version_match.group(1)) == CONTRACT_VERSION
     assert float(elevated_match.group(1)) == ELEVATED_PERCENT
     assert float(critical_match.group(1)) == CRITICAL_PERCENT
+
+    base_env_block = re.search(
+        r"static let baseEnvironmentKeys\s*=\s*\[(.*?)\]", usage_swift, re.DOTALL
+    )
+    assert base_env_block is not None
+    swift_base_env_keys = tuple(re.findall(r'"([^"]+)"', base_env_block.group(1)))
+    assert swift_base_env_keys == MACOS_BASE_ENV_VARS
 
     env_block = re.search(
         r"static let forwardedEnvironmentKeys\s*=\s*\[(.*?)\]", usage_swift, re.DOTALL

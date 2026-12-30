@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Mapping
 from pathlib import Path
 
 if sys.version_info < (3, 11):  # noqa: UP036 - this installer also runs before project setup
@@ -28,6 +29,7 @@ from ai_usage import __version__  # noqa: E402
 from ai_usage.providers import (  # noqa: E402
     CONTRACT_VERSION,
     FORWARDED_ENV_VARS,
+    MACOS_BASE_ENV_VARS,
     MACOS_BUNDLE_ID,
     PROVIDER_CLIS,
 )
@@ -52,13 +54,41 @@ def base_python_path(executable: str) -> str:
     return str(path)
 
 
+def clean_launch_environment(source: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Keep only Finder-like macOS session variables, dropping caller overrides."""
+    env = os.environ if source is None else source
+    cleaned = {
+        key: value
+        for key, value in env.items()
+        if key in MACOS_BASE_ENV_VARS or key.startswith("LC_")
+    }
+    # On Linux CI, shared-library Python builds can rely on LD_LIBRARY_PATH to start.
+    if sys.platform != "darwin" and "LD_LIBRARY_PATH" in env:
+        cleaned["LD_LIBRARY_PATH"] = env["LD_LIBRARY_PATH"]
+    return cleaned
+
+
+def launch_app(destination: Path, *, source_env: Mapping[str, str] | None = None) -> None:
+    """Open the installed app with a clean environment so caller vars do not leak in."""
+    environment = clean_launch_environment(source_env)
+    environment["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
+    subprocess.run(["/usr/bin/open", str(destination)], env=environment, check=True)
+
+
 def verify_install(destination: Path, config: dict) -> None:
     """Validate the packaged helper without requiring every provider to be signed in."""
-    environment = {**os.environ, **config["environment"], **PYTHON_ISOLATION_ENV}
-    environment.update(
-        PATH=config["path"],
-        PYTHONPATH=str(destination / "Contents/Resources/helper"),
-    )
+    forwarded = {
+        key: config["environment"][key]
+        for key in FORWARDED_ENV_VARS
+        if key in config["environment"]
+    }
+    environment = {
+        **clean_launch_environment(),
+        **forwarded,
+        **PYTHON_ISOLATION_ENV,
+        "PATH": config["path"],
+        "PYTHONPATH": str(destination / "Contents/Resources/helper"),
+    }
     for provider in PROVIDER_CLIS:
         found = shutil.which(provider, path=config["path"]) is not None
         print(f"{provider} CLI: {'found' if found else 'not found'}")
@@ -234,7 +264,7 @@ def main() -> None:
         write_launcher(Path.home() / ".local/bin/ai-usage", destination, config)
         verify_install(destination, config)
         if not args.no_open:
-            subprocess.run(["/usr/bin/open", str(destination)], check=True)
+            launch_app(destination)
     print(f"Built {destination}")
 
 
