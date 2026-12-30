@@ -24,6 +24,14 @@ if ! git diff --quiet -- "${staged[@]}"; then
   exit 1
 fi
 
+# `git commit <path>` uses a temporary index; avoid rewriting files into it because
+# `git add` would not update the real index, leaving the file half-staged afterward.
+if [[ "${GIT_INDEX_FILE:-}" == */next-index-* ]]; then
+  "$ruff" format --check -- "${staged[@]}"
+  "$ruff" check -- "${staged[@]}"
+  exit 0
+fi
+
 "$ruff" format -- "${staged[@]}"
 "$ruff" check --fix -- "${staged[@]}"
 git add -- "${staged[@]}"
