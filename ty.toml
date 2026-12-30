@@ -1,0 +1,15 @@
+[environment]
+python-version = "3.11"
+root = ["./ai-usage/src", "./device-battery/src"]
+
+[src]
+include = [
+  "ai-usage/src",
+  "ai-usage/scripts",
+  "ai-usage/.agents",
+  "device-battery/src",
+  "desktop",
+]
+
+[rules]
+possibly-unresolved-reference = "error"

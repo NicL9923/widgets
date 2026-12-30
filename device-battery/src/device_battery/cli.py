@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from . import headsetcontrol, razer, upower
-from .models import CONTRACT_VERSION, Device, SourceResult, clamp_percent
+from .models import CONTRACT_VERSION, Device, ErrorPayload, Payload, SourceResult, clamp_percent
 
 Reader = Callable[[], SourceResult]
 # Vendor protocols first: they read the device directly, so when UPower also lists the same
@@ -52,12 +52,13 @@ def remember(devices: list[Device], cache: dict[str, dict[str, object]], now: st
     """Stamp live readings, record them, and give asleep devices their last real reading."""
     result = []
     for device in devices:
+        updated = device
         if not device.asleep:
-            device = replace(device, updated_at=now)
-            if device.percent is not None:
-                cache[device.id] = {
-                    "percent": device.percent,
-                    "charging": device.charging,
+            updated = replace(device, updated_at=now)
+            if updated.percent is not None:
+                cache[updated.id] = {
+                    "percent": updated.percent,
+                    "charging": updated.charging,
                     "updatedAt": now,
                 }
         else:
@@ -66,26 +67,24 @@ def remember(devices: list[Device], cache: dict[str, dict[str, object]], now: st
                 entry = {}  # Missing or corrupt: no last reading.
             percent = entry.get("percent")
             if isinstance(percent, int | float) and isinstance(entry.get("updatedAt"), str):
-                device = replace(
+                updated = replace(
                     device,
                     percent=clamp_percent(float(percent)),
                     charging=entry.get("charging") is True,
                     updated_at=entry["updatedAt"],
                 )
-        result.append(device)
+        result.append(updated)
     return result
 
 
-def collect(
-    readers: Iterable[Reader] = READERS, cache_path: Path | None = None
-) -> dict[str, object]:
+def collect(readers: Iterable[Reader] = READERS, cache_path: Path | None = None) -> Payload:
     devices: list[Device] = []
-    errors = []
+    errors: list[ErrorPayload] = []
     for reader in readers:
         try:
             result = reader()
         # One source failing in an unexpected way must never hide the others.
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001 - one source failing must never hide the others
             source = getattr(reader, "__module__", "unknown").rsplit(".", 1)[-1]
             errors.append({"source": source, "message": f"{type(error).__name__}: {error}"})
             continue
@@ -106,9 +105,9 @@ def collect(
     }
 
 
-def render_plain(payload: dict[str, object]) -> str:
+def render_plain(payload: Payload) -> str:
     lines = []
-    for device in payload["devices"]:  # type: ignore[union-attr]
+    for device in payload["devices"]:
         if device["percent"] is None:
             level = "asleep" if device["asleep"] else "charging"
         else:
@@ -120,10 +119,7 @@ def render_plain(payload: dict[str, object]) -> str:
         lines.append(f"{device['name']}: {level} ({device['source']})")
     if not lines:
         lines.append("No connected devices report a battery.")
-    lines.extend(
-        f"{error['source']} error: {error['message']}"
-        for error in payload["errors"]  # type: ignore[union-attr]
-    )
+    lines.extend(f"{error['source']} error: {error['message']}" for error in payload["errors"])
     return "\n".join(lines)
 
 

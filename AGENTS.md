@@ -48,13 +48,22 @@ working.
 - Set up once at the repository root: `python3 -m venv .venv`, then
   `.venv/bin/pip install -e './ai-usage[dev]' -e './device-battery[dev]'`, and
   `git config core.hooksPath .githooks` for the pre-commit format and lint hook.
-- Lint and format every Python widget from the root with `.venv/bin/ruff check .` and
-  `.venv/bin/ruff format .`. The shared rules are in `ruff.toml`.
-- Run each Python suite from its folder: `(cd ai-usage && ../.venv/bin/python -m pytest)`.
-- Run every QML logic suite: `node --test */tests/*.cjs`.
-- Lint QML for syntax and type errors:
-  `/usr/lib64/qt6/bin/qmllint -I /usr/lib64/qt6/qml $(find WIDGET/plasmoid -name '*.qml')`.
-  Unqualified-access warnings about `root` are expected in applets.
+- Lint, format, and type-check every Python widget from the root with `.venv/bin/ruff check .`,
+  `.venv/bin/ruff format --check .`, and `.venv/bin/ty check`. Shared rules live in `ruff.toml`
+  and `ty.toml`.
+- Run each Python suite from its folder: `(cd ai-usage && ../.venv/bin/python -m pytest)` and
+  `(cd device-battery && ../.venv/bin/python -m pytest)`.
+- Run every QML logic suite and lint JavaScript: `node --test */tests/*.cjs` and
+  `npx -y oxlint@1.100.0 --deny-warnings .` (configured in `.oxlintrc.json`).
+- Lint QML and JS for syntax errors with `qmllint --bare` (or `pyside6-qmllint --bare`) on
+  every `.qml` and `.js` under `*/plasmoid`; on Plasma hosts, run
+  `/usr/lib64/qt6/bin/qmllint -I /usr/lib64/qt6/qml $(find WIDGET/plasmoid -name '*.qml')`
+  for full module checks. Unqualified-access warnings about `root` are expected in applets.
+- Check shell scripts with `bash -n` and `shellcheck -S warning` on `.githooks/pre-commit`
+  and every `*.sh` script.
+- On macOS, run `python3 ai-usage/scripts/build-macos.py --strict` and
+  `ai-usage/scripts/test-macos.sh` to verify Swift strict concurrency, warnings as errors,
+  and `InstallSupport.swift`.
 - Verify visually with `.agents/tools/plasma-capture.sh`, which captures a temporary copy of
   any applet's popup or panel item without touching the installed one. Then check
   `journalctl --user --since "-5 min" | grep -i qml` for load errors.

@@ -128,7 +128,7 @@ function topRows(rows, count) {
 
 // The catalog lists every sensor id. Group entries carry regular expressions; skip them.
 function concreteIds(ids) {
-    return ids.filter(id => !/[()\\*+?\[\]]/.test(id));
+    return ids.filter(id => !/[()\\*+?[\]]/.test(id));
 }
 
 function objects(ids, category, exclude) {

@@ -3,7 +3,10 @@
 # Enable with: git config core.hooksPath .githooks
 set -euo pipefail
 
-mapfile -t staged < <(git diff --cached --name-only --diff-filter=ACMR -- '*.py')
+staged=()
+while IFS= read -r -d '' path; do
+  staged+=("$path")
+done < <(git diff --cached --name-only -z --diff-filter=ACMR -- '*.py')
 [[ ${#staged[@]} -eq 0 ]] && exit 0
 
 if [[ -x .venv/bin/ruff ]]; then
@@ -13,6 +16,12 @@ elif command -v ruff >/dev/null; then
 else
   echo "pre-commit: ruff not found; skipping" >&2
   exit 0
+fi
+
+if ! git diff --quiet -- "${staged[@]}"; then
+  echo "pre-commit: staged Python files have unstaged edits; stage or stash them first:" >&2
+  git diff --name-only -- "${staged[@]}" >&2
+  exit 1
 fi
 
 "$ruff" format -- "${staged[@]}"

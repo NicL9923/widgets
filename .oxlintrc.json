@@ -1,0 +1,48 @@
+{
+  "ignorePatterns": [
+    "build",
+    ".venv",
+    ".ruff_cache",
+    ".pytest_cache",
+    "dist",
+    "node_modules"
+  ],
+  "categories": {
+    "correctness": "error"
+  },
+  "rules": {
+    "no-undef": "error",
+    "no-unused-vars": [
+      "error",
+      {
+        "vars": "local",
+        "caughtErrors": "none"
+      }
+    ]
+  },
+  "overrides": [
+    {
+      "files": [
+        "**/tests/*.cjs"
+      ],
+      "env": {
+        "node": true
+      },
+      "rules": {
+        "no-unused-vars": "error"
+      }
+    },
+    {
+      "files": [
+        "desktop/macos-look/layout.js"
+      ],
+      "globals": {
+        "CARRY": "readonly",
+        "Panel": "readonly",
+        "panels": "readonly",
+        "screenCount": "readonly",
+        "print": "readonly"
+      }
+    }
+  ]
+}

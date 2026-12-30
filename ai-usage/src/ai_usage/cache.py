@@ -11,7 +11,7 @@ import fcntl
 import json
 import os
 import tempfile
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager, suppress
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -32,7 +32,7 @@ def cache_path() -> Path:
 
 
 @contextmanager
-def _lock() -> Iterator[None]:
+def _lock() -> Generator[None]:
     """Serialize refreshes so a manual run and a panel tick cannot double-probe."""
     directory = cache_dir()
     handle = None
@@ -164,7 +164,7 @@ def resolve(
     """Return usage for each provider, probing only what the cache cannot satisfy."""
     unique_ids = list(dict.fromkeys(provider_ids))
     with _lock():
-        current_now = now() if callable(now) else now
+        current_now = now if isinstance(now, datetime) else now()
         stored, retry = _load_state()
         # A window that has reset since the last probe makes the whole reading due, even
         # inside the TTL, so the ring never sits on a finished period until the next tick.

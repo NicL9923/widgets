@@ -142,7 +142,9 @@ def _parse_claude_reset(
     in_range: set[datetime] = set()
     for year in (checked_local.year - 1, checked_local.year, checked_local.year + 1):
         try:
-            wall = datetime(year, month_index, day_number, hour_number, minute_number)
+            wall = datetime(  # noqa: DTZ001 - intentional naive wall-clock comparison for DST folds
+                year, month_index, day_number, hour_number, minute_number
+            )
         except ValueError:
             continue  # e.g. Feb 30, or Feb 29 in a non-leap year
         # A wall time in the hour DST repeats names two instants, and one in the hour it
@@ -490,20 +492,20 @@ def parse_codex_banked_resets(response: Any) -> BankedResets | None:
     if isinstance(count, bool) or not isinstance(count, int) or count < 0:
         return None
 
-    credits: list[ResetCredit] = []
+    available_credits: list[ResetCredit] = []
     raw_credits = raw.get("credits")
     if isinstance(raw_credits, list):
         for credit in raw_credits:
             if not isinstance(credit, dict) or credit.get("status") != "available":
                 continue
             title = credit.get("title")
-            credits.append(
+            available_credits.append(
                 ResetCredit(
                     title=title.strip() if isinstance(title, str) and title.strip() else "Reset",
                     expires_at=_codex_timestamp(credit.get("expiresAt")),
                 )
             )
-    return BankedResets(available_count=count, credits=tuple(credits))
+    return BankedResets(available_count=count, credits=tuple(available_credits))
 
 
 def parse_grok_usage(output: str) -> tuple[UsageWindow, ...]:

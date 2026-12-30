@@ -48,3 +48,51 @@ test('asleep and reading time pass through, defaulting safely', () => {
     assert.equal(older.updatedAt, null);
     assert.equal(state.minutesSince('garbage', Date.now()), null);
 });
+
+function qmlFiles(dir) {
+    const files = [];
+    for (const entry of fs.readdirSync(dir, {withFileTypes: true})) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory())
+            files.push(...qmlFiles(full));
+        else if (entry.name.endsWith('.qml'))
+            files.push(full);
+    }
+    return files;
+}
+
+test('every QML reference into BatteryState.js exists on the loaded library', () => {
+    const uiDir = path.join(__dirname, '../plasmoid/contents/ui');
+    const importRe = /\bimport\s+["'](?:[^"']*\/)?BatteryState\.js["']\s+as\s+([A-Za-z_$][A-Za-z0-9_$]*)/g;
+    const missing = [];
+    let importedFiles = 0;
+    let references = 0;
+
+    for (const file of qmlFiles(uiDir)) {
+        const source = fs.readFileSync(file, 'utf8').replace(
+            /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\/\/[^\n]*|\/\*[\s\S]*?\*\//g,
+            match => (match.startsWith('/') ? match.replace(/[^\n]/g, ' ') : match)
+        );
+        const aliases = Array.from(source.matchAll(importRe), match => match[1]);
+        if (aliases.length === 0)
+            continue;
+        importedFiles += 1;
+        const refRe = new RegExp(
+            `"(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*'|(?<![.\\w$])(${aliases.join('|')})\\s*\\.\\s*([A-Za-z_$][A-Za-z0-9_$]*)`,
+            'g'
+        );
+        for (const match of source.matchAll(refRe)) {
+            if (!match[2])
+                continue;
+            references += 1;
+            if (!Object.prototype.hasOwnProperty.call(state, match[2])) {
+                const line = source.slice(0, match.index).split('\n').length;
+                missing.push(`${path.relative(uiDir, file)}:${line}: ${match[1]}.${match[2]}`);
+            }
+        }
+    }
+
+    assert.ok(importedFiles > 0, 'expected at least one QML file importing BatteryState.js');
+    assert.ok(references > 0, 'expected at least one BatteryState reference in QML');
+    assert.deepEqual(missing, []);
+});

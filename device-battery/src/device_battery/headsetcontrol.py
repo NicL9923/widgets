@@ -80,9 +80,12 @@ def read(timeout: float = 5.0) -> SourceResult:
             timeout=timeout,
             check=False,
         )
-        payload = json.loads(completed.stdout)
     except subprocess.TimeoutExpired:
         return SourceResult(error=SourceError(SOURCE, "HeadsetControl timed out"))
+    except UnicodeDecodeError:
+        return SourceResult(error=SourceError(SOURCE, "HeadsetControl printed invalid UTF-8"))
+    try:
+        payload = json.loads(completed.stdout)
     except ValueError:
         message = (completed.stderr or "").strip() or "HeadsetControl printed no JSON"
         return SourceResult(error=SourceError(SOURCE, message))

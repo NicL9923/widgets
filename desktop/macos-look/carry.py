@@ -44,7 +44,7 @@ def main() -> None:
     for prefix, plugin in plugins.items():
         if plugin in carry:
             continue
-        groups = {}
+        groups: dict[str, dict[str, object]] = {}
         for group in GROUPS:
             values = sections.get(f"{prefix}[Configuration][{group}]")
             if not values:

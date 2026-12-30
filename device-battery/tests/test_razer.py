@@ -68,14 +68,30 @@ def test_timeout_status_means_the_mouse_is_asleep() -> None:
 @pytest.mark.parametrize(
     ("mutate", "reason"),
     [
-        (lambda r: with_status(r, razer.STATUS_FAILURE), "status 0x03"),
-        (lambda r: with_status(r, razer.STATUS_NOT_SUPPORTED), "status 0x05"),
-        (lambda r: r[:7] + b"\x84" + r[8:], "different command"),
-        (lambda r: r[:1] + b"\x3f" + r[2:], "different command"),
+        pytest.param(lambda r: with_status(r, razer.STATUS_FAILURE), "status 0x03", id="failure"),
+        pytest.param(
+            lambda r: with_status(r, razer.STATUS_NOT_SUPPORTED),
+            "status 0x05",
+            id="not-supported",
+        ),
+        pytest.param(
+            lambda r: r[:7] + b"\x84" + r[8:],
+            "different command",
+            id="wrong-command-byte",
+        ),
+        pytest.param(
+            lambda r: r[:1] + b"\x3f" + r[2:],
+            "different command",
+            id="wrong-transaction-id",
+        ),
         # A timeout status on bytes that do not echo this request is not a sleeping mouse.
-        (lambda _r: bytes([razer.STATUS_TIMEOUT]) + bytes(89), "different command"),
-        (lambda r: r[:9] + b"\x01" + r[10:], "bad checksum"),
-        (lambda r: r[:-1], "expected 90 bytes"),
+        pytest.param(
+            lambda _r: bytes([razer.STATUS_TIMEOUT]) + bytes(89),
+            "different command",
+            id="timeout-without-echo",
+        ),
+        pytest.param(lambda r: r[:9] + b"\x01" + r[10:], "bad checksum", id="bad-checksum"),
+        pytest.param(lambda r: r[:-1], "expected 90 bytes", id="short-response"),
     ],
 )
 def test_malformed_responses_are_rejected(mutate, reason: str) -> None:

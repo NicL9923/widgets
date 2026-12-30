@@ -68,6 +68,8 @@ chmod 644 "$work/backup/config/kdeglobals"
 rm -rf "$work"
 
 setup
+# status is read through eval in check() below.
+# shellcheck disable=SC2034
 STUB_START_NEEDS=old-layout "$here/restore.sh" "$work/backup" >/dev/null 2>&1 && status=0 || status=$?
 check "shell that fails on the snapshot gets the previous layout back" '[[ "$(cat "$cfg/plasma-org.kde.plasma.desktop-appletsrc")" == old-layout && -e "$cfg/Kvantum" ]]'
 check "shell is started again with the previous layout" '[[ "$(grep -c "start plasma-plasmashell" "$work/calls")" -ge 2 ]]'
